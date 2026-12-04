@@ -2,10 +2,10 @@
 // disaridan bir "store" (get/set JSON) alir, web Request -> Response dondurur.
 // Kulak/agiz olan her cihaz (iPhone sayfasi, Siri kisayolu, ileride takilabilir cihaz)
 // ayni uc noktalarla konusur.
-import { scryptSync, randomBytes, timingSafeEqual } from 'node:crypto';
+import { pbkdf2Sync, randomBytes, timingSafeEqual } from 'node:crypto';
 import Anthropic from '@anthropic-ai/sdk';
 
-const GROQ_BASE = () => process.env.NERV_GROQ_BASE || 'https://api.groq.com/openai/v1';
+const GROQ_BASE = () => globalThis.process?.env?.NERV_GROQ_BASE || 'https://api.groq.com/openai/v1';
 const HISTORY_TURNS = 40; // saklanan son mesaj sayisi
 const JOURNAL_LINES = 400; // saklanan son "duyduklarim" satiri
 const JOURNAL_CONTEXT = 25; // cevap uretirken beyne verilen son satir
@@ -48,7 +48,7 @@ function json(data, status = 200) {
 }
 
 function hashPassword(password, salt) {
-  return scryptSync(password, salt, 32).toString('hex');
+  return pbkdf2Sync(password, salt, 20000, 32, 'sha256').toString('hex');
 }
 
 function passwordOk(config, password) {
