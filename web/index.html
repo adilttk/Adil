@@ -7,7 +7,8 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="Nerv">
-<meta name="theme-color" content="#07090d">
+<meta name="theme-color" content="#fff8f1">
+<script>try { if (localStorage.getItem('nerv.theme') === 'dark') document.documentElement.dataset.theme = 'dark'; } catch {}</script>
 <link rel="manifest" href="/manifest.webmanifest">
 <link rel="apple-touch-icon" href="/icon.svg">
 <link rel="icon" href="/icon.svg" type="image/svg+xml">
@@ -51,16 +52,18 @@
   <section id="view-main" class="view" hidden>
     <header>
       <span class="brand">Nerv</span>
-      <span>
-        <button id="open-agenda" class="ghost">Gündem</button>
-        <button id="open-settings" class="ghost" aria-label="Ayarlar">Ayarlar</button>
-      </span>
+      <button id="open-settings" class="ghost" aria-label="Ayarlar">Ayarlar</button>
     </header>
     <button id="orb" class="orb" data-state="off" aria-label="Dinlemeyi başlat veya durdur"><span></span></button>
     <p id="status" class="status">Başlatmak için dokun</p>
     <p id="score" class="score"></p>
     <p id="diag" class="score">Mikrofon: kapalı</p>
     <button id="its-me" hidden>Bu bendim, beni tanı</button>
+    <section id="agenda-card" class="card" aria-label="Bugünün gündemi">
+      <div class="card-head"><b>Bugünün gündemi</b><button id="open-agenda" class="link">Tümü ›</button></div>
+      <ol id="agenda-mini" class="agenda mini"></ol>
+      <p id="agenda-mini-status" class="note"></p>
+    </section>
     <ol id="log" class="log" aria-live="polite"></ol>
   </section>
 
@@ -85,6 +88,10 @@
     <label class="row">
       <span>Sürekli kayıt<small>Nerv demesen de söylediklerin yazıya çevrilip hafızaya alınır. Kapalıyken yalnızca Nerv'e seslendiğin cümleler işlenir.</small></span>
       <input type="checkbox" id="set-journal">
+    </label>
+    <label class="row">
+      <span>Koyu tema<small>Kapalıyken aydınlık tema kullanılır.</small></span>
+      <input type="checkbox" id="set-dark">
     </label>
     <label class="row">
       <span>Konuşunca sus<small>Nerv konuşurken sen konuşmaya başlarsan hemen susar ve seni dinler.</small></span>

@@ -192,6 +192,7 @@ $('auth-form').addEventListener('submit', async (e) => {
 function afterAuth() {
   if (state.onlyMe && !state.profile) return show('enroll');
   show('main');
+  loadAgendaMini();
 }
 
 // ---- Ses motoru ----------------------------------------------------------
@@ -666,6 +667,28 @@ async function loadAgenda() {
   }
 }
 $('open-agenda').addEventListener('click', () => { show('agenda'); loadAgenda(); });
+
+/** Ana ekrandaki kart: gundemin ilk 5 maddesi. */
+async function loadAgendaMini() {
+  $('agenda-mini').replaceChildren();
+  $('agenda-mini-status').textContent = 'Yükleniyor...';
+  try {
+    const a = await api('/api/agenda');
+    if (a.pending) {
+      $('agenda-mini-status').textContent = 'Hazırlanıyor...';
+      setTimeout(loadAgendaMini, 20000);
+      return;
+    }
+    for (const it of (a.items || []).slice(0, 5)) {
+      const li = document.createElement('li');
+      li.textContent = it.text;
+      $('agenda-mini').append(li);
+    }
+    $('agenda-mini-status').textContent = a.items?.length > 5 ? `ve ${a.items.length - 5} madde daha` : '';
+  } catch (err) {
+    $('agenda-mini-status').textContent = err.message;
+  }
+}
 $('close-agenda').addEventListener('click', () => { speechSynthesis?.cancel(); show('main'); });
 $('agenda-read').addEventListener('click', () => {
   unlockSpeech();
@@ -683,6 +706,7 @@ $('open-settings').addEventListener('click', () => {
   showSpend();
   $('set-journal').checked = state.journal;
   $('set-barge').checked = state.bargeIn;
+  $('set-dark').checked = document.documentElement.dataset.theme === 'dark';
   $('set-onlyme').checked = state.onlyMe;
   $('set-threshold').value = String(state.threshold);
   $('set-threshold-val').textContent = state.threshold.toFixed(2);
@@ -692,6 +716,12 @@ $('close-settings').addEventListener('click', () => show('main'));
 $('set-journal').addEventListener('change', (e) => {
   state.journal = e.target.checked;
   store.set('journal', state.journal ? '1' : '0');
+});
+$('set-dark').addEventListener('change', (e) => {
+  if (e.target.checked) document.documentElement.dataset.theme = 'dark';
+  else delete document.documentElement.dataset.theme;
+  store.set('theme', e.target.checked ? 'dark' : 'light');
+  document.querySelector('meta[name=theme-color]')?.setAttribute('content', e.target.checked ? '#0d1220' : '#fff8f1');
 });
 $('set-barge').addEventListener('change', (e) => {
   state.bargeIn = e.target.checked;
