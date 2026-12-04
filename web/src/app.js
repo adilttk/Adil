@@ -34,6 +34,7 @@ const state = {
   profile: loadProfile(),
   threshold: Number(store.get('threshold')) || DEFAULT_THRESHOLD,
   journal: store.get('journal') !== '0',
+  onlyMe: store.get('onlyMe') === '1', // kapaliyken herkesin sesi dinlenir (yine "Nerv" diye seslenmek gerekir)
   vad: null,
   speakerSession: null,
   running: false,
@@ -150,7 +151,7 @@ $('auth-form').addEventListener('submit', async (e) => {
 });
 
 function afterAuth() {
-  if (!state.profile) return show('enroll');
+  if (state.onlyMe && !state.profile) return show('enroll');
   show('main');
 }
 
@@ -193,6 +194,7 @@ async function onSegment(audio) {
   if (state.mode !== 'listen') return;
   // Nerv konusurken ve hemen sonrasinda duyulanlar kendi sesi olabilir
   if (state.speaking || Date.now() - state.speakingEndedAt < 500) return;
+  if (!state.onlyMe || !state.profile) return sendToBrain(audio);
   if (seconds < MIN_VERIFY_SECONDS) return setOrb('listening', listeningText());
 
   const e = await embed(ort, state.speakerSession, audio);
@@ -500,6 +502,7 @@ function speak(text) {
 
 $('open-settings').addEventListener('click', () => {
   $('set-journal').checked = state.journal;
+  $('set-onlyme').checked = state.onlyMe;
   $('set-threshold').value = String(state.threshold);
   $('set-threshold-val').textContent = state.threshold.toFixed(2);
   show('settings');
@@ -508,6 +511,18 @@ $('close-settings').addEventListener('click', () => show('main'));
 $('set-journal').addEventListener('change', (e) => {
   state.journal = e.target.checked;
   store.set('journal', state.journal ? '1' : '0');
+});
+$('set-onlyme').addEventListener('change', (e) => {
+  state.onlyMe = e.target.checked;
+  store.set('onlyMe', state.onlyMe ? '1' : '0');
+  $('its-me').hidden = true;
+  $('score').textContent = '';
+  if (state.onlyMe && !state.profile) {
+    if (state.running) stop();
+    $('enroll-bar').style.width = '0%';
+    $('enroll-status').textContent = 'Hazır olduğunda başlat.';
+    show('enroll');
+  }
 });
 $('set-threshold').addEventListener('input', (e) => {
   state.threshold = Number(e.target.value);

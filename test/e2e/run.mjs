@@ -45,6 +45,8 @@ async function launch(wav) {
   });
   const context = await browser.newContext({ viewport: { width: 390, height: 844 } });
   const page = await context.newPage();
+  // Bu test "Sadece benim sesimi dinle" acikken yapilir (varsayilan kapali)
+  await page.addInitScript(() => localStorage.setItem('nerv.onlyMe', '1'));
   page.on('console', (m) => { if (m.type() === 'error') console.log('  [tarayici hata]', m.text()); });
   page.on('pageerror', (e) => console.log('  [sayfa hata]', e.message));
   return { browser, context, page };

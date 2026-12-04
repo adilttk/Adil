@@ -70,6 +70,10 @@
       <span>Sürekli kayıt<small>Nerv demesen de söylediklerin yazıya çevrilip hafızaya alınır. Kapalıyken yalnızca Nerv'e seslendiğin cümleler işlenir.</small></span>
       <input type="checkbox" id="set-journal">
     </label>
+    <label class="row">
+      <span>Sadece benim sesimi dinle<small>Açıkken Nerv yalnızca senin sesini dinler, başkalarını cihazda atar. Kapalıyken herkesin sesini anlar ama yakındaki başka kişilerin konuşması da yazıya çevrilmek üzere buluta gider. Cevap vermesi için yine "Nerv" diye seslenmek gerekir.</small></span>
+      <input type="checkbox" id="set-onlyme">
+    </label>
     <label class="col">
       <span>Ses eşiği: <b id="set-threshold-val"></b><small>Yüksek değer başkalarını daha sıkı eler ama seni de kaçırabilir. Son ölçülen benzerlik: <b id="set-last-score">yok</b></small></span>
       <input type="range" id="set-threshold" min="0.55" max="0.95" step="0.01">
