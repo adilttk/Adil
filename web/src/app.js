@@ -203,6 +203,21 @@ function afterAuth() {
 
 // ---- Ses motoru ----------------------------------------------------------
 
+async function openMic() {
+  state.stream = await navigator.mediaDevices.getUserMedia({
+    audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+  });
+  return state.stream;
+}
+
+/** Durum satiri icin mikrofonun gercek durumu; Nerv okurken bilerek dinlenmedigini da soyler. */
+function micText() {
+  if (!micLive()) return 'kapalı';
+  if (state.speaking) return state.profile && state.bargeIn ? 'açık (Nerv konuşuyor, yalnızca sen kesebilirsin)' : 'Nerv konuşuyor, okuma bitince dinliyor';
+  if (Date.now() - state.speakingEndedAt < 1000) return 'açık (yankı bekleniyor)';
+  return 'açık';
+}
+
 async function ensureEngine() {
   if (state.vad) return;
   state.vad = await MicVAD.new({
@@ -216,12 +231,9 @@ async function ensureEngine() {
     preSpeechPadMs: 300,
     minSpeechMs: 300,
     ortConfig: (o) => { ort = o; o.env.wasm.numThreads = 1; },
-    getStream: async () => {
-      state.stream = await navigator.mediaDevices.getUserMedia({
-        audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
-      });
-      return state.stream;
-    },
+    getStream: openMic,
+    // Durdur-baslat sonrasi da yeni akis state.stream'e yazilsin (yoksa durum "kapali" kalir)
+    resumeStream: openMic,
     onSpeechStart: () => {
       state.segStart = Date.now();
       setDiag({ heard: clock() });
@@ -397,10 +409,10 @@ function micLive() {
 let reviving = false;
 setInterval(() => {
   if (state.mode !== 'listen') return;
-  setDiag({ mic: micLive() ? 'açık' : 'kapalı' });
+  setDiag({ mic: micText() });
   if (!micLive() && state.vad && !reviving) {
     reviving = true;
-    state.vad.start().catch(() => {}).finally(() => { reviving = false; setDiag({ mic: micLive() ? 'açık' : 'kapalı' }); });
+    state.vad.start().catch(() => {}).finally(() => { reviving = false; setDiag({ mic: micText() }); });
   }
   const s = $('orb').dataset.state;
   const age = Date.now() - state.orbSince;
@@ -494,7 +506,7 @@ async function start() {
     state.mode = 'listen';
     await state.vad.start();
     state.running = true;
-    setDiag({ mic: micLive() ? 'açık' : 'kapalı' });
+    setDiag({ mic: micText() });
     await keepAwake();
     setOrb('listening', listeningText());
   } catch (err) {
@@ -667,12 +679,15 @@ function speak(text, { force = false } = {}) {
   state.barge?.reset();
   state.speaking = true;
   state.speakingSince = Date.now();
+  setDiag({ mic: micText() });
   setOrb('speaking', 'Konuşuyorum');
   return new Promise((resolve) => {
     let i = 0;
     const done = () => {
       state.speaking = false;
       state.speakingEndedAt = Date.now();
+      setDiag({ mic: micText() });
+      setTimeout(() => setDiag({ mic: micText() }), 1100);
       resolve();
     };
     const next = () => {
