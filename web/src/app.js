@@ -233,13 +233,19 @@ function listeningText() {
 
 async function onEnrollSegment(audio, seconds) {
   if (seconds < 1.2) return;
-  const e = await embed(ort, state.speakerSession, audio);
-  state.enroll.embeds.push(e);
+  // Uzun parcalari 5 saniyelik dilimlere bol: duraksamadan okuyan biri de yeterli ornek versin
+  const CHUNK = 5 * SAMPLE_RATE;
+  const pieces = [];
+  for (let start = 0; start < audio.length; start += CHUNK) {
+    const piece = audio.subarray(start, Math.min(audio.length, start + CHUNK));
+    if (piece.length >= 1.2 * SAMPLE_RATE) pieces.push(piece);
+  }
+  for (const piece of pieces) state.enroll.embeds.push(await embed(ort, state.speakerSession, piece));
   state.enroll.seconds += seconds;
   const pct = Math.min(100, (state.enroll.seconds / ENROLL_SECONDS) * 100);
   $('enroll-bar').style.width = `${pct}%`;
   $('enroll-status').textContent = `Güzel, devam et. ${Math.round(pct)}%`;
-  if (state.enroll.seconds >= ENROLL_SECONDS && state.enroll.embeds.length >= 3) finishEnroll();
+  if (state.enroll.seconds >= ENROLL_SECONDS && state.enroll.embeds.length >= 2) finishEnroll();
 }
 
 function finishEnroll() {
