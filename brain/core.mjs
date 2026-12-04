@@ -190,20 +190,91 @@ async function replyWithGroq(config, system, messages) {
   return (data.choices?.[0]?.message?.content || '').trim();
 }
 
-async function replyWithClaude(config, system, messages) {
-  const client = new Anthropic({ apiKey: config.anthropicKey });
-  const response = await client.messages.create({
-    model: config.claudeModel || 'claude-haiku-5-5',
-    max_tokens: 16000,
-    output_config: { effort: 'low' }, // sesli cevapta hiz onemli
-    system,
-    messages,
-  });
+// ---- Butce ---------------------------------------------------------------
+// Nerv'in aylik Claude "yakiti". Tahmini dolar; Anthropic faturasi kesin olandir.
+export const BUDGET = {
+  totalUsd: 50, // ay boyunca Claude'a harcanabilecek toplam
+  searchUsd: 12, // bunun web aramasina (sohbet + gundem) ayrilan payi
+  searchStopAt: 45, // toplam buraya gelince arama kapanir
+};
+// claude-haiku-5-5 fiyatlari (USD / token), istem 100K token'i gecerse ikinci tarife.
+const PRICE = { in: 0.1e-6, out: 0.5e-6, inLong: 0.5e-6, outLong: 2.5e-6, search: 0.01 };
+
+function monthKey() {
+  return new Date().toLocaleDateString('sv-SE', { timeZone: 'Europe/Istanbul' }).slice(0, 7); // YYYY-MM
+}
+
+function dayKey() {
+  return new Date().toLocaleDateString('sv-SE', { timeZone: 'Europe/Istanbul' }); // YYYY-MM-DD
+}
+
+/** Bir cevabin tahmini maliyeti (dolar). */
+export function usageCost(usage = {}) {
+  const prompt = (usage.input_tokens || 0) + (usage.cache_creation_input_tokens || 0) + (usage.cache_read_input_tokens || 0);
+  const long = prompt > 100_000;
+  const pin = long ? PRICE.inLong : PRICE.in;
+  const pout = long ? PRICE.outLong : PRICE.out;
+  const tokens = (usage.input_tokens || 0) * pin + (usage.cache_creation_input_tokens || 0) * pin * 1.25
+    + (usage.cache_read_input_tokens || 0) * pin * 0.1 + (usage.output_tokens || 0) * pout;
+  const searches = usage.server_tool_use?.web_search_requests || 0;
+  return { total: tokens + searches * PRICE.search, search: searches * PRICE.search, searches };
+}
+
+export async function getSpend(store) {
+  const s = await store.get(`spend:${monthKey()}`);
+  return { month: monthKey(), total: s?.total || 0, search: s?.search || 0, searches: s?.searches || 0, cap: BUDGET.totalUsd, searchCap: BUDGET.searchUsd };
+}
+
+async function addSpend(store, cost) {
+  const key = `spend:${monthKey()}`;
+  const s = (await store.get(key)) || { total: 0, search: 0, searches: 0 };
+  await store.set(key, { total: s.total + cost.total, search: s.search + cost.search, searches: (s.searches || 0) + cost.searches });
+}
+
+/** Claude kullanilabilir mi, web aramasi acik mi? */
+async function claudePlan(store, config) {
+  if (!config.anthropicKey) return { claude: false, search: false, reason: null };
+  const s = await getSpend(store);
+  if (s.total >= BUDGET.totalUsd) return { claude: false, search: false, reason: 'budget' };
+  return { claude: true, search: s.search < BUDGET.searchUsd && s.total < BUDGET.searchStopAt, reason: null };
+}
+
+let makeClaude = (key) => new Anthropic({ apiKey: key });
+/** Testlerde gercek servise gitmemek icin. */
+export function setClaudeFactory(fn) { makeClaude = fn; }
+
+const WEB_SEARCH = (maxUses) => ({
+  type: 'web_search_20250305',
+  name: 'web_search',
+  max_uses: maxUses,
+  user_location: { type: 'approximate', city: 'Istanbul', country: 'TR', timezone: 'Europe/Istanbul' },
+});
+
+async function replyWithClaude(store, config, system, messages, { search = false, maxUses = 2, maxTokens = 4000, keepLines = false } = {}) {
+  const client = makeClaude(config.anthropicKey);
+  let msgs = messages;
+  let response;
+  // Arama uzun surerse API "pause_turn" ile durur; kaldigi yerden devam ettir.
+  for (let round = 0; round < 3; round++) {
+    response = await client.messages.create({
+      model: config.claudeModel || 'claude-haiku-5-5',
+      max_tokens: maxTokens,
+      output_config: { effort: 'low' }, // sesli cevapta hiz onemli
+      system,
+      messages: msgs,
+      ...(search ? { tools: [WEB_SEARCH(maxUses)] } : {}),
+    });
+    await addSpend(store, usageCost(response.usage));
+    if (response.stop_reason !== 'pause_turn') break;
+    msgs = [...msgs, { role: 'assistant', content: response.content }];
+  }
   if (response.stop_reason === 'refusal') return 'Bu konuda yardımcı olamıyorum.';
+  // Arama kaynakli cevaplar birden cok metin parcasi halinde gelir
   return response.content
     .filter((b) => b.type === 'text')
     .map((b) => b.text)
-    .join(' ')
+    .join('')
+    .replace(keepLines ? /[ \t]+/g : /\s+/g, ' ')
     .trim();
 }
 
@@ -229,15 +300,82 @@ async function converse(store, config, text, memory, screens = 1) {
   const recent = journal.slice(-JOURNAL_CONTEXT);
   if (recent.length) system += `\n\nSon duyduklarım:\n${recent.map((j) => `[${j.t}] ${j.text}`).join('\n')}`;
   const messages = [...history.map((m) => ({ role: m.role, content: m.content })), { role: 'user', content: text }];
-  const raw = config.anthropicKey
-    ? await replyWithClaude(config, system, messages)
+  const plan = await claudePlan(store, config);
+  let notice = null;
+  if (plan.reason === 'budget') notice = `Bu ayın ${BUDGET.totalUsd} dolarlık Claude bütçesi doldu, ay sonuna kadar ücretsiz modelle cevaplıyorum.`;
+  else if (plan.claude && !plan.search) system += '\n\nBu ay web araması bütçesi doldu; güncel bilgi sorulursa bilginin eski olabileceğini söyle.';
+  const raw = plan.claude
+    ? await replyWithClaude(store, config, system, messages, { search: plan.search })
     : await replyWithGroq(config, system, messages);
   const { text: reply, actions } = extractActions(raw);
   // Hafizada ne acildigi kalsin ki "onu kapat" gibi sorular anlasilsin
   const note = actions.map((a) => (a.type === 'open' ? `[[AC adres=${a.url} ekran=${a.screen} yer=${a.place}]]` : `[[KAPAT ekran=${a.screen === 'all' ? 'hepsi' : a.screen}]]`)).join(' ');
   const next = [...history, { role: 'user', content: text, t: stamp() }, { role: 'assistant', content: note ? `${reply} ${note}` : reply, t: stamp() }];
   await store.set('history', next.slice(-HISTORY_TURNS));
-  return { reply, actions };
+  return { reply, actions, notice };
+}
+
+// ---- Gunluk gundem --------------------------------------------------------
+
+const AGENDA_PROMPT = `Görevin: bugünün dünya gündemini çıkarmak. Web aramasıyla güvenilir haber kaynaklarına bak.
+Tam 20 madde yaz. Her madde tek kısa Türkçe cümle olsun ve sonunda parantez içinde kaynağın adı bulunsun.
+Biçim kesinlikle şöyle, başka hiçbir şey yazma:
+1. Madde cümlesi. (Kaynak adı)
+2. ...
+Konular dünyadan ve Türkiye'den genel gündem olsun: siyaset, ekonomi, piyasalar, teknoloji, bilim, spor, önemli olaylar. Yorum ekleme.`;
+
+/** "1. Cumle. (Kaynak)" satirlarini maddelere cevirir. */
+export function parseAgenda(text) {
+  const items = [];
+  for (const line of String(text || '').split(/\n+/)) {
+    const m = line.match(/^\s*(\d{1,2})[.)]\s*(.+?)\s*$/);
+    if (!m) continue;
+    let body = m[2].replace(/\*\*/g, '').trim();
+    let source = '';
+    const s = body.match(/\(([^()]{2,60})\)\s*\.?\s*$/);
+    if (s) { source = s[1].replace(/^kaynak:\s*/i, '').trim(); body = body.slice(0, s.index).trim(); }
+    if (body) items.push({ text: body, source });
+  }
+  return items.slice(0, 20);
+}
+
+/**
+ * Bugunun gundemini dondurur; yoksa uretir (gunde bir kez). Cron da bunu cagirir.
+ * @returns {Promise<{day:string, at:number, items:{text:string, source:string}[]} | {pending:true}>}
+ */
+export async function getAgenda(store, config) {
+  const day = dayKey();
+  const cached = await store.get('agenda');
+  if (cached?.day === day) return cached;
+  if (!config?.anthropicKey) throw new AgendaError('Gündem için Claude anahtarı gerekli.');
+  const plan = await claudePlan(store, config);
+  if (!plan.search) throw new AgendaError('Bu ayın arama bütçesi doldu, gündem bugün hazırlanamadı.');
+  // Ayni anda iki kez uretilmesin
+  const lock = await store.get('agendaLock');
+  if (lock?.day === day && Date.now() - lock.at < 3 * 60 * 1000) return { pending: true };
+  await store.set('agendaLock', { day, at: Date.now() });
+  try {
+    const raw = await replyWithClaude(store, config, AGENDA_PROMPT, [
+      { role: 'user', content: `Bugün ${nowTR()}. Bugünün 20 maddelik dünya gündemini çıkar.` },
+    ], { search: true, maxUses: 6, maxTokens: 6000, keepLines: true });
+    // Metin parcalari birlesirken satir sonlari kaybolabilir; numaralardan bol
+    const items = parseAgenda(raw.replace(/(?<=[).!?])[ \t]+(?=\d{1,2}[.)]\s)/g, '\n'));
+    if (items.length < 10) throw new AgendaError('Gündem çıkarılamadı, biraz sonra tekrar dene.');
+    const agenda = { day, at: Date.now(), items };
+    await store.set('agenda', agenda);
+    return agenda;
+  } finally {
+    await store.set('agendaLock', { day, at: 0 });
+  }
+}
+
+class AgendaError extends Error {}
+
+const AGENDA_ASK_RE = /g[üu]ndem/iu;
+const AGENDA_VERB_RE = /(oku|s[öo]yle|neler|ne var|nedir|anlat|listele|s[ıi]rala)/iu;
+
+function agendaSpeech(agenda) {
+  return `Bugünün gündemi. ${agenda.items.map((it, i) => `${i + 1}. ${it.text}`).join(' ')}`;
 }
 
 // ---- Uc noktalar ---------------------------------------------------------
@@ -254,7 +392,7 @@ export async function handle(req, store) {
 
     if (path === '/api/status' && req.method === 'GET') {
       const auth = await checkPassword(store, config, req);
-      return json({ configured: !!config, authorized: auth.ok, ...(auth.locked ? { locked: auth.locked } : {}), brain: config?.anthropicKey ? 'claude' : 'groq' });
+      return json({ configured: !!config, authorized: auth.ok, ...(auth.locked ? { locked: auth.locked } : {}), brain: config?.anthropicKey ? 'claude' : 'groq', ...(auth.ok ? { spend: await getSpend(store) } : {}) });
     }
 
     if (path === '/api/setup' && req.method === 'POST') {
@@ -305,12 +443,16 @@ export async function handle(req, store) {
       const memory = await loadMemory(store);
       let reply = null;
       let actions = [];
-      if (addressed) {
-        ({ reply, actions } = await converse(store, config, text, memory, screens));
+      let notice = null;
+      if (addressed && AGENDA_ASK_RE.test(text) && AGENDA_VERB_RE.test(text)) {
+        const agenda = await getAgenda(store, config).catch((e) => ({ error: e.message }));
+        reply = agenda.items ? agendaSpeech(agenda) : agenda.pending ? 'Gündem hazırlanıyor, bir dakika sonra tekrar sor.' : agenda.error;
+      } else if (addressed) {
+        ({ reply, actions, notice } = await converse(store, config, text, memory, screens));
       } else if (keep) {
         await store.set('journal', [...memory.journal, { t: stamp(), text }].slice(-JOURNAL_LINES));
       }
-      return json({ text, addressed, reply, actions });
+      return json({ text, addressed, reply, actions, notice });
     }
 
     // Yazi ile konusma: Siri kisayolu ve ileride baska cihazlar icin.
@@ -319,11 +461,20 @@ export async function handle(req, store) {
       const text = String(body.text || '').trim();
       if (!text) return json({ error: 'Metin boş.' }, 400);
       const screens = Math.min(9, Math.max(1, Number(body.screens) || 1));
-      const { reply, actions } = await converse(store, config, text, await loadMemory(store), screens);
-      return json({ text, reply, actions });
+      const { reply, actions, notice } = await converse(store, config, text, await loadMemory(store), screens);
+      return json({ text, reply, actions, notice });
     }
 
     if (path === '/api/memory' && req.method === 'GET') return json(await loadMemory(store));
+
+    if (path === '/api/agenda' && req.method === 'GET') {
+      try {
+        return json(await getAgenda(store, config));
+      } catch (e) {
+        if (e instanceof AgendaError) return json({ error: e.message }, 503);
+        throw e;
+      }
+    }
 
     if (path === '/api/memory' && req.method === 'DELETE') {
       await store.set('history', []);

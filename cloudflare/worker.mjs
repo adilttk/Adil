@@ -1,7 +1,7 @@
 // Cloudflare'da beynin kapisi. Sayfa dosyalari "assets" olarak sunulur,
 // ayarlar ve hafiza tek bir Durable Object icinde (SQLite) durur.
 import { DurableObject } from 'cloudflare:workers';
-import { handle } from '../brain/core.mjs';
+import { handle, getAgenda } from '../brain/core.mjs';
 
 export class NervStore extends DurableObject {
   async get(key) {
@@ -17,16 +17,24 @@ export class NervStore extends DurableObject {
   }
 }
 
+function storeFor(env) {
+  const stub = env.STORE.get(env.STORE.idFromName('nerv'));
+  return {
+    get: (k) => stub.get(k),
+    set: (k, v) => stub.set(k, v),
+    setIfNew: (k, v) => stub.setIfNew(k, v),
+  };
+}
+
 export default {
   async fetch(req, env) {
     const url = new URL(req.url);
     if (!url.pathname.startsWith('/api/')) return env.ASSETS.fetch(req);
-    const stub = env.STORE.get(env.STORE.idFromName('nerv'));
-    const store = {
-      get: (k) => stub.get(k),
-      set: (k, v) => stub.set(k, v),
-      setIfNew: (k, v) => stub.setIfNew(k, v),
-    };
-    return handle(req, store);
+    return handle(req, storeFor(env));
+  },
+  // Her sabah 07:00 (Istanbul) gunun gundemini onceden hazirla
+  async scheduled(event, env, ctx) {
+    const store = storeFor(env);
+    ctx.waitUntil(store.get('config').then((config) => (config?.anthropicKey ? getAgenda(store, config) : null)).catch((e) => console.error('gundem:', e)));
   },
 };

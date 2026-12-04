@@ -63,7 +63,7 @@ function loadProfile() {
 // ---- Ekranlar ------------------------------------------------------------
 
 function show(view) {
-  for (const v of ['auth', 'enroll', 'main', 'settings']) $(`view-${v}`).hidden = v !== view;
+  for (const v of ['auth', 'enroll', 'main', 'settings', 'agenda']) $(`view-${v}`).hidden = v !== view;
 }
 
 const diag = { mic: 'kapalı', heard: '-', sent: '-' };
@@ -289,6 +289,7 @@ async function sendToBrain(audio) {
     return flash('Duydum. Cevap vermem için "Nerv" diye başla');
   }
   log('me', result.text);
+  if (result.notice) log('note', result.notice);
   if (result.actions?.length) runActions(result.actions);
   if (result.reply) {
     log('nerv', result.reply);
@@ -587,7 +588,53 @@ function speak(text, { force = false } = {}) {
 
 // ---- Ayarlar -------------------------------------------------------------
 
+// ---- Gundem --------------------------------------------------------------
+
+let agendaItems = [];
+async function loadAgenda() {
+  $('agenda-status').textContent = 'Gündem yükleniyor...';
+  $('agenda-list').replaceChildren();
+  $('agenda-read').disabled = true;
+  try {
+    const a = await api('/api/agenda');
+    if (a.pending) {
+      $('agenda-status').textContent = 'Gündem hazırlanıyor, birkaç saniye sonra tekrar bakıyorum...';
+      setTimeout(() => { if (!$('view-agenda').hidden) loadAgenda(); }, 15000);
+      return;
+    }
+    agendaItems = a.items || [];
+    $('agenda-status').textContent = `${a.day} · ${new Date(a.at).toLocaleTimeString('tr-TR', { hour: '2-digit', minute: '2-digit' })} itibarıyla`;
+    for (const it of agendaItems) {
+      const li = document.createElement('li');
+      li.textContent = it.text;
+      if (it.source) {
+        const s = document.createElement('small');
+        s.textContent = ` ${it.source}`;
+        li.append(s);
+      }
+      $('agenda-list').append(li);
+    }
+    $('agenda-read').disabled = !agendaItems.length;
+  } catch (err) {
+    $('agenda-status').textContent = err.message;
+  }
+}
+$('open-agenda').addEventListener('click', () => { show('agenda'); loadAgenda(); });
+$('close-agenda').addEventListener('click', () => { speechSynthesis?.cancel(); show('main'); });
+$('agenda-read').addEventListener('click', () => {
+  unlockSpeech();
+  speak(`Bugünün gündemi. ${agendaItems.map((it, i) => `${i + 1}. ${it.text}`).join(' ')}`, { force: true });
+});
+
+async function showSpend() {
+  try {
+    const s = (await api('/api/status')).spend;
+    if (s) $('set-spend').textContent = `Bu ay (${s.month}) tahmini Claude harcaması: ${s.total.toFixed(2)} $ / ${s.cap} $ · web araması: ${s.search.toFixed(2)} $ / ${s.searchCap} $ (${s.searches} arama)`;
+  } catch { /* gosterilemedi */ }
+}
+
 $('open-settings').addEventListener('click', () => {
+  showSpend();
   $('set-journal').checked = state.journal;
   $('set-barge').checked = state.bargeIn;
   $('set-onlyme').checked = state.onlyMe;

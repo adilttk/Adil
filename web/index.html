@@ -51,7 +51,10 @@
   <section id="view-main" class="view" hidden>
     <header>
       <span class="brand">Nerv</span>
-      <button id="open-settings" class="ghost" aria-label="Ayarlar">Ayarlar</button>
+      <span>
+        <button id="open-agenda" class="ghost">Gündem</button>
+        <button id="open-settings" class="ghost" aria-label="Ayarlar">Ayarlar</button>
+      </span>
     </header>
     <button id="orb" class="orb" data-state="off" aria-label="Dinlemeyi başlat veya durdur"><span></span></button>
     <p id="status" class="status">Başlatmak için dokun</p>
@@ -59,6 +62,18 @@
     <p id="diag" class="score">Mikrofon: kapalı</p>
     <button id="its-me" hidden>Bu bendim, beni tanı</button>
     <ol id="log" class="log" aria-live="polite"></ol>
+  </section>
+
+  <!-- Gundem -->
+  <section id="view-agenda" class="view" hidden>
+    <header>
+      <span class="brand">Günün gündemi</span>
+      <button id="close-agenda" class="ghost">Kapat</button>
+    </header>
+    <p id="agenda-status" class="score"></p>
+    <button id="agenda-read" class="primary">🔊 Sesli oku</button>
+    <ol id="agenda-list" class="agenda"></ol>
+    <p class="note">Her sabah 07:00'de dünyadan 20 madde hazırlanır. "Nerv, gündemi oku" diyerek de dinleyebilirsin.</p>
   </section>
 
   <!-- Ayarlar -->
@@ -91,6 +106,7 @@
       <span>Ses testi<small>Nerv'in sesini duymuyorsan dokun. Duymazsan telefonun yan tarafındaki sessiz tuşunu kapat ve ses düzeyini aç. <b id="set-voice-info"></b></small></span>
       <button id="set-voice-test">Sesi dene</button>
     </div>
+    <p id="set-spend" class="note">Bu ayın harcaması yükleniyor...</p>
     <button id="set-reenroll">Sesimi yeniden tanıt</button>
     <button id="set-clear">Hafızayı sil</button>
     <button id="set-logout">Bu cihazdan çık</button>
