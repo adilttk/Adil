@@ -20,6 +20,16 @@ const CONFIG = path.join(HOME_DIR, 'config.json');
 const LOG = path.join(HOME_DIR, 'nerv-pc.log');
 const STOP = path.join(HOME_DIR, 'DURDUR');
 const POLL_MS = 2000;
+export const DEFAULT_SERVER = 'https://nerv.ahmettetik-tr.workers.dev';
+
+/** Girilen adres gecerli bir https adresi degilse (ya da bos ise) varsayilan Nerv adresi kullanilir. */
+export function serverFrom(input) {
+  try {
+    const u = new URL(String(input || '').trim());
+    if (u.protocol === 'https:' || (u.protocol === 'http:' && /^(localhost|127\.0\.0\.1)$/.test(u.hostname))) return u.origin;
+  } catch { /* gecersiz adres */ }
+  return DEFAULT_SERVER;
+}
 
 const ascii = (s) => String(s || '').toLocaleLowerCase('tr').replace(/ğ/g, 'g').replace(/ü/g, 'u').replace(/ş/g, 's').replace(/ı/g, 'i').replace(/ö/g, 'o').replace(/ç/g, 'c').replace(/[^a-z0-9]+/g, ' ').trim();
 
@@ -161,14 +171,20 @@ function readConfig() {
 }
 
 async function call(cfg, p, body) {
-  const res = await fetch(new URL(p, cfg.server), {
-    method: body ? 'POST' : 'GET',
-    headers: { 'x-nerv-device': cfg.key, ...(body ? { 'content-type': 'application/json' } : {}) },
-    body: body ? JSON.stringify(body) : undefined,
-    signal: AbortSignal.timeout(15000),
-  });
-  if (res.status === 401) throw Object.assign(new Error('Cihaz anahtarı geçersiz (Ayarlar\'dan bağlantı kaldırılmış olabilir).'), { fatal: true });
-  if (!res.ok) throw new Error(`sunucu ${res.status}`);
+  let res;
+  try {
+    res = await fetch(new URL(p, cfg.server), {
+      method: body ? 'POST' : 'GET',
+      headers: { 'x-nerv-device': cfg.key, ...(body ? { 'content-type': 'application/json' } : {}) },
+      body: body ? JSON.stringify(body) : undefined,
+      signal: AbortSignal.timeout(15000),
+    });
+  } catch {
+    throw new Error(`Ağ sorunu: ${cfg.server} adresine ulaşılamadı. İnternet bağlantısını kontrol et.`);
+  }
+  if (res.status === 401) throw Object.assign(new Error('Anahtar sorunu: cihaz anahtarı geçersiz. Nerv Ayarlar\'dan yeni anahtar oluşturup tekrar dene (yeni anahtar eskisini geçersiz yapar).'), { fatal: true });
+  if (res.status === 404 || res.status === 405) throw Object.assign(new Error(`Adres sorunu: ${cfg.server} bir Nerv sunucusu değil ya da Nerv güncel değil.`), { fatal: true });
+  if (!res.ok) throw new Error(`Sunucu sorunu: Nerv ${res.status} hatası verdi, biraz sonra tekrar dene.`);
   return res.json();
 }
 
@@ -176,10 +192,13 @@ async function main(argv) {
   fs.mkdirSync(HOME_DIR, { recursive: true });
   const [cmd, a1, a2] = argv;
   if (cmd === 'eslestir') {
-    if (!a1 || !a2) throw new Error('Kullanım: node nerv-pc.mjs eslestir <nerv adresi> <cihaz anahtarı>');
-    const server = new URL(a1).origin;
+    const key = String(a2 || '').trim();
+    if (key.length < 20) throw new Error('Anahtar sorunu: cihaz anahtarı boş ya da çok kısa. Nerv Ayarlar\'dan kopyalayıp yapıştır.');
+    const server = serverFrom(a1);
+    if (a1 && server !== String(a1).trim().replace(/\/+$/, '')) console.log(`Girilen adres geçerli değil, varsayılan adres kullanılıyor.`);
+    console.log(`Nerv adresi: ${server}`);
     const old = readConfig() || {};
-    const cfg = { apps: {}, ...old, server, key: a2.trim() };
+    const cfg = { apps: {}, ...old, server, key };
     await call(cfg, '/api/pc/poll'); // anahtar calisiyor mu
     fs.writeFileSync(CONFIG, JSON.stringify(cfg, null, 2));
     log({ olay: 'eslesti', server });

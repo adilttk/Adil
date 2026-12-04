@@ -109,3 +109,20 @@ test('yardimci bagli degilse PC komutu icin uyari doner', async () => {
     globalThis.fetch = realFetch;
   }
 });
+
+import { serverFrom, DEFAULT_SERVER } from '../desktop/nerv-pc.mjs';
+
+test('gecersiz adres yazilirsa varsayilan Nerv adresi kullanilir', () => {
+  for (const s of ['merhaba', '', undefined, 'ftp://x.com', 'http://kotu.com', 'nerv']) assert.equal(serverFrom(s), DEFAULT_SERVER, String(s));
+  assert.equal(serverFrom('https://nerv.ahmettetik-tr.workers.dev/'), DEFAULT_SERVER);
+  assert.equal(serverFrom('http://localhost:8794'), 'http://localhost:8794');
+});
+
+test('yeni anahtar olusturulunca eskisi gecersiz olur', async () => {
+  const { call } = setup();
+  const { key: eski } = await (await call('/api/pc/pair', { method: 'POST' })).json();
+  assert.equal((await call('/api/pc/poll', { device: eski })).status, 200);
+  const { key: yeni } = await (await call('/api/pc/pair', { method: 'POST' })).json();
+  assert.equal((await call('/api/pc/poll', { device: eski })).status, 401);
+  assert.equal((await call('/api/pc/poll', { device: yeni })).status, 200);
+});

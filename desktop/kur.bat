@@ -23,12 +23,13 @@ copy /y "%~dp0baslat.bat" "%DEST%\baslat.bat" >nul
 copy /y "%~dp0durdur.bat" "%DEST%\durdur.bat" >nul
 
 set "SERVER=https://nerv.ahmettetik-tr.workers.dev"
-set /p "SERVER=Nerv adresi [%SERVER%]: "
+if not "%~1"=="" set "SERVER=%~1"
+echo  Nerv adresi: %SERVER%
 echo  Nerv'de Ayarlar ^> Bilgisayar yardimcisi ^> "Cihaz anahtari olustur" ile anahtari al.
-set /p "KEY=Cihaz anahtari: "
+set /p "KEY=Cihaz anahtarini yapistir ve Enter: "
 node "%DEST%\nerv-pc.mjs" eslestir "%SERVER%" "%KEY%"
 if errorlevel 1 (
-  echo  Eslestirme olmadi. Anahtari kontrol edip tekrar dene.
+  echo  Eslestirme olmadi. Nedeni yukarida yaziyor: adres, anahtar ya da ag.
   pause
   exit /b 1
 )
