@@ -66,6 +66,17 @@ export function containsWake(text) {
   return WAKE_RE.test(text || '');
 }
 
+const words = (s) => String(s || '').toLocaleLowerCase('tr').replace(/[^\p{L}\p{N}\s]/gu, ' ').split(/\s+/).filter((w) => w.length > 1);
+
+/** Duyulan yazi, Nerv'in son cevabinin hoparlorden geri gelen yankisi mi? (kelimelerin cogu ayni ya da ayni kokten) */
+export function echoesReply(text, reply) {
+  const a = words(text);
+  const b = words(reply);
+  if (!a.length || !b.length) return false;
+  const near = (w) => b.some((r) => r === w || (w.length >= 4 && r.length >= 4 && r.slice(0, 4) === w.slice(0, 4)));
+  return a.filter(near).length / a.length >= 0.6;
+}
+
 export function isHallucination(text) {
   const t = (text || '').trim();
   if (t.length < 2) return true;
@@ -439,6 +450,8 @@ export async function handle(req, store) {
       const keep = url.searchParams.get('journal') !== '0';
       const text = await transcribe(config, wav);
       if (isHallucination(text)) return json({ text: '', addressed: false });
+      const lastReply = [...((await store.get('history')) || [])].reverse().find((m) => m.role === 'assistant')?.content;
+      if (lastReply && !containsWake(text) && echoesReply(text, lastReply)) return json({ text: '', addressed: false, echo: true });
       const addressed = active || containsWake(text);
       const memory = await loadMemory(store);
       let reply = null;

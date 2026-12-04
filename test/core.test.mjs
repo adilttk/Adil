@@ -27,3 +27,47 @@ test('art arda yanlis sifre kapiyi kilitler, dogru sifre de bekler', async () =>
   const mem = await handle(new Request('http://x/api/memory', { headers: { authorization: 'Bearer dogru-sifre-1' } }), store);
   assert.equal(mem.status, 429);
 });
+
+import { isOwnVoice, ECHO_TAIL_MS } from '../web/src/turns.js';
+import { echoesReply } from '../brain/core.mjs';
+
+test('Nerv konusurken ya da hemen sonra baslayan ses gonderilmez, sonrasi dinlenir', () => {
+  const end = 10_000;
+  assert.equal(isOwnVoice({ segStart: 9_000, speaking: true, speakingEndedAt: 0, barged: false }), true);
+  assert.equal(isOwnVoice({ segStart: 9_500, speaking: false, speakingEndedAt: end, barged: false }), true); // okuma sirasinda basladi
+  assert.equal(isOwnVoice({ segStart: end + ECHO_TAIL_MS - 1, speaking: false, speakingEndedAt: end, barged: false }), true); // yanki payi
+  assert.equal(isOwnVoice({ segStart: end + ECHO_TAIL_MS + 200, speaking: false, speakingEndedAt: end, barged: false }), false); // okuma sonrasi Adil
+  assert.equal(isOwnVoice({ segStart: 9_000, speaking: false, speakingEndedAt: end, barged: true }), false); // soz kesme
+});
+
+test('son cevabin yankisi taninir, yeni soru taninmaz', () => {
+  const reply = 'Saat sabah altı on yedi, Adil.';
+  assert.equal(echoesReply('Saat sabah altı on yedi.', reply), true);
+  assert.equal(echoesReply('Yarın hava nasıl olacak?', reply), false);
+});
+
+test('yanki sunucuda cevaplanmaz', async () => {
+  const data = new Map();
+  const store = { get: async (k) => data.get(k) ?? null, set: async (k, v) => { data.set(k, v); } };
+  const { pbkdf2Sync } = await import('node:crypto');
+  const salt = 'ef'.repeat(16);
+  data.set('config', { salt, passHash: pbkdf2Sync('dogru-sifre-1', salt, 20000, 32, 'sha256').toString('hex'), groqKey: 'g' });
+  data.set('history', [{ role: 'user', content: 'saat kaç' }, { role: 'assistant', content: 'Saat sabah altı on yedi.' }]);
+  const realFetch = globalThis.fetch;
+  let chatCalls = 0;
+  globalThis.fetch = async (url) => {
+    if (String(url).endsWith('/models')) return Response.json({ data: [{ id: 'whisper-large-v3-turbo' }, { id: 'llama-3.3-70b-versatile' }] });
+    if (String(url).endsWith('/audio/transcriptions')) return Response.json({ text: 'Saat sabah altı on yedi.' });
+    chatCalls++;
+    return Response.json({ choices: [{ message: { content: 'x' } }] });
+  };
+  try {
+    const res = await handle(new Request('http://x/api/hear?active=1', { method: 'POST', headers: { authorization: 'Bearer dogru-sifre-1' }, body: new Uint8Array(5000) }), store);
+    const r = await res.json();
+    assert.equal(r.echo, true);
+    assert.equal(r.addressed, false);
+    assert.equal(chatCalls, 0);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});

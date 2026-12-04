@@ -8,6 +8,7 @@ import { MicVAD } from '@ricky0123/vad-web';
 let ort = null;
 import { embed, cosine, meanProfile, l2norm, SAMPLE_RATE } from './speaker.js';
 import { encodeWav } from './wav.js';
+import { isOwnVoice, BARGE_MS } from './turns.js';
 
 const $ = (id) => document.getElementById(id);
 const store = {
@@ -18,7 +19,7 @@ const store = {
 
 const ENROLL_SECONDS = 20; // tanitma icin gereken toplam konusma
 const MIN_VERIFY_SECONDS = 0.7; // bundan kisa parcalar guvenilir taninamaz
-const BARGE_MS = 450; // soz kesmek icin gereken kesintisiz konusma
+const API_TIMEOUT_MS = 35000; // web aramali cevaplar 10-20 sn surebilir
 const FOLLOW_UP_MS = 30000; // cevaptan sonra "Nerv" demeden devam etme suresi
 const DEFAULT_THRESHOLD = 0.7;
 const MAX_AUTO_THRESHOLD = 0.75; // otomatik ayarlanan esik bundan yuksek olmasin (kisa komutlar tanitmadan zayif cikar)
@@ -37,6 +38,8 @@ const state = {
   journal: store.get('journal') !== '0',
   bargeIn: store.get('bargeIn') !== '0', // Adil konusunca Nerv sussun
   bargeTimer: 0,
+  segStart: 0, // su anki ses parcasinin basladigi an
+  stream: null,
   barged: false,
   onlyMe: store.get('onlyMe') === '1', // kapaliyken herkesin sesi dinlenir (yine "Nerv" diye seslenmek gerekir)
   vad: null,
@@ -49,6 +52,8 @@ const state = {
   queue: Promise.resolve(),
   enroll: { embeds: [], seconds: 0 },
   wakeLock: null,
+  orbSince: Date.now(),
+  speakingSince: 0,
   lastRejected: null, // { e, audio, score } "Bu bendim" icin
   screens: null, // pencere yerlesimi icin ekran bilgisi
   windows: [], // Nerv'in actigi pencereler { win, screen }
@@ -75,6 +80,7 @@ function setDiag(patch) {
 }
 
 function setOrb(s, text) {
+  if ($('orb').dataset.state !== s) state.orbSince = Date.now();
   $('orb').dataset.state = s;
   if (text !== undefined) $('status').textContent = text;
 }
@@ -100,17 +106,22 @@ function log(kind, text) {
 
 async function api(path, options = {}) {
   let res;
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), options.timeoutMs || API_TIMEOUT_MS);
   try {
     res = await fetch(path, {
       ...options,
+      signal: ctrl.signal,
       headers: { ...(options.headers || {}), authorization: `Bearer ${state.password}` },
     });
-  } catch {
-    const err = new Error('Beyne ulaşılamadı. İnternet bağlantını kontrol et.');
+  } catch (e) {
+    clearTimeout(timer);
+    const err = new Error(e?.name === 'AbortError' ? 'Beyin zamanında cevap vermedi, tekrar söyle.' : 'Beyne ulaşılamadı. İnternet bağlantını kontrol et.');
     err.status = 0;
     throw err;
   }
   const data = await res.json().catch(() => ({}));
+  clearTimeout(timer);
   if (!res.ok) {
     const msg = data.error || `Sunucu hatası (${res.status}).`;
     const err = new Error(data.detail ? `${msg} Ayrıntı: ${data.detail}` : msg);
@@ -198,10 +209,14 @@ async function ensureEngine() {
     preSpeechPadMs: 300,
     minSpeechMs: 300,
     ortConfig: (o) => { ort = o; o.env.wasm.numThreads = 1; },
-    getStream: () => navigator.mediaDevices.getUserMedia({
-      audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
-    }),
+    getStream: async () => {
+      state.stream = await navigator.mediaDevices.getUserMedia({
+        audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+      });
+      return state.stream;
+    },
     onSpeechStart: () => {
+      state.segStart = Date.now();
       setDiag({ heard: clock() });
       if (state.mode === 'listen' && !state.speaking) setOrb('hearing', 'Dinliyorum');
       // Soz kesme: Nerv konusurken Adil en az BARGE_MS boyunca konusursa sus.
@@ -211,7 +226,7 @@ async function ensureEngine() {
         state.bargeTimer = setTimeout(() => {
           if (!state.speaking) return;
           state.barged = true;
-          speechSynthesis.cancel();
+          speechSynthesis.cancel(); // yalnizca sustur; Adil'in cumlesi bitince islenir
           setOrb('hearing', 'Dinliyorum');
         }, BARGE_MS);
       }
@@ -234,9 +249,10 @@ async function onSegment(audio) {
   const seconds = audio.length / SAMPLE_RATE;
   if (state.mode === 'enroll') return onEnrollSegment(audio, seconds);
   if (state.mode !== 'listen') return;
-  // Nerv konusurken ve hemen sonrasinda duyulanlar kendi sesi olabilir; soz kesildiyse bu parca Adil'indir
-  if (state.barged) state.barged = false;
-  else if (state.speaking || Date.now() - state.speakingEndedAt < 500) return;
+  // Nerv konusurken ya da hemen sonra baslayan parca Nerv'in kendi sesidir: gonderilmez
+  const own = isOwnVoice({ segStart: state.segStart, speaking: state.speaking, speakingEndedAt: state.speakingEndedAt, barged: state.barged });
+  state.barged = false;
+  if (own) return;
   if (!state.onlyMe || !state.profile) return sendToBrain(audio);
   if (seconds < MIN_VERIFY_SECONDS) return setOrb('listening', listeningText());
 
@@ -268,6 +284,7 @@ async function onSegment(audio) {
 async function sendToBrain(audio) {
   setOrb('mine', 'Seni duydum');
   setDiag({ sent: `${clock()} gönderiliyor...` });
+  setOrb('thinking', 'Düşünüyorum...');
   const active = Date.now() < state.activeUntil;
   let result;
   try {
@@ -318,6 +335,34 @@ function flash(text) {
   setOrb('listening', text);
   setTimeout(() => { if (state.mode === 'listen' && !state.speaking && $('status').textContent === text) setOrb('listening', listeningText()); }, 4000);
 }
+
+function micLive() {
+  const t = state.stream?.getAudioTracks?.()[0];
+  return !!(state.vad?.listening && t && t.readyState === 'live' && t.enabled);
+}
+
+// Bekci: hicbir durum takili kalmasin, mikrofon kapandiysa yeniden acilsin
+let reviving = false;
+setInterval(() => {
+  if (state.mode !== 'listen') return;
+  setDiag({ mic: micLive() ? 'açık' : 'kapalı' });
+  if (!micLive() && state.vad && !reviving) {
+    reviving = true;
+    state.vad.start().catch(() => {}).finally(() => { reviving = false; setDiag({ mic: micLive() ? 'açık' : 'kapalı' }); });
+  }
+  const s = $('orb').dataset.state;
+  const age = Date.now() - state.orbSince;
+  if (state.speaking && Date.now() - state.speakingSince > 90000) {
+    try { speechSynthesis.cancel(); } catch { /* yok */ }
+    state.speaking = false;
+    state.speakingEndedAt = Date.now();
+    setOrb('listening', listeningText());
+  } else if (!state.speaking && ['speaking', 'mine', 'hearing'].includes(s) && age > 20000) {
+    setOrb('listening', listeningText());
+  } else if (s === 'thinking' && age > API_TIMEOUT_MS + 5000) {
+    setOrb('listening', listeningText());
+  }
+}, 3000);
 
 function listeningText() {
   return Date.now() < state.activeUntil ? 'Dinliyorum, devam et' : 'Dinliyorum. "Nerv" diye seslen';
@@ -397,7 +442,7 @@ async function start() {
     state.mode = 'listen';
     await state.vad.start();
     state.running = true;
-    setDiag({ mic: 'açık' });
+    setDiag({ mic: micLive() ? 'açık' : 'kapalı' });
     await keepAwake();
     setOrb('listening', listeningText());
   } catch (err) {
@@ -552,10 +597,11 @@ function speak(text, { force = false } = {}) {
     log('err', 'Bu tarayıcı sesli okumayı desteklemiyor.');
     return Promise.resolve();
   }
-  try { speechSynthesis.cancel(); speechSynthesis.resume(); } catch { /* yok */ }
+  try { if (speechSynthesis.speaking || speechSynthesis.pending) speechSynthesis.cancel(); speechSynthesis.resume(); } catch { /* yok */ }
   // Uzun metinler iOS'ta yarida kesilebildigi icin cumle cumle okunur
   const parts = text.match(/[^.!?…]+[.!?…]*\s*/g) || [text];
   state.speaking = true;
+  state.speakingSince = Date.now();
   setOrb('speaking', 'Konuşuyorum');
   return new Promise((resolve) => {
     let i = 0;
