@@ -702,8 +702,48 @@ async function showSpend() {
   } catch { /* gosterilemedi */ }
 }
 
+/** Ayarlar: bilgisayar yardimcisinin durumu. */
+async function showPc() {
+  try {
+    const s = await api('/api/pc');
+    const ago = s.seenAt ? Math.round((Date.now() - s.seenAt) / 1000) : null;
+    $('set-pc-info').textContent = !s.paired ? 'Bağlı değil.' : ago === null ? 'Anahtar oluşturuldu, bilgisayar henüz bağlanmadı.' : ago < 90 ? 'Bağlı.' : `Son görülme: ${new Date(s.seenAt).toLocaleString('tr-TR')}`;
+    $('set-pc-unpair').hidden = !s.paired;
+    $('set-pc-pair').textContent = s.paired ? 'Yeni anahtar oluştur (eskisi geçersiz olur)' : 'Cihaz anahtarı oluştur';
+    $('set-pc-log').replaceChildren(...s.log.slice().reverse().map((l) => {
+      const li = document.createElement('li');
+      li.textContent = `${l.t} ${l.ok ? '✓' : '✗'} ${l.message}`;
+      return li;
+    }));
+  } catch (err) {
+    $('set-pc-info').textContent = err.message;
+  }
+}
+$('set-pc-pair').addEventListener('click', async () => {
+  try {
+    const { key } = await api('/api/pc/pair', { method: 'POST' });
+    $('set-pc-key').textContent = key;
+    $('set-pc-key').hidden = false;
+    $('set-pc-info').textContent = 'Bu anahtarı kur.bat sorduğunda yapıştır. Bir daha gösterilmez.';
+    $('set-pc-unpair').hidden = false;
+  } catch (err) {
+    $('set-pc-info').textContent = err.message;
+  }
+});
+$('set-pc-unpair').addEventListener('click', async () => {
+  if (!confirm('Bilgisayar yardımcısının bağlantısı kaldırılsın mı? Bilgisayar artık komut almaz.')) return;
+  try {
+    await api('/api/pc', { method: 'DELETE' });
+    $('set-pc-key').hidden = true;
+  } catch (err) {
+    $('set-pc-info').textContent = err.message;
+  }
+  showPc();
+});
+
 $('open-settings').addEventListener('click', () => {
   showSpend();
+  showPc();
   $('set-journal').checked = state.journal;
   $('set-barge').checked = state.bargeIn;
   $('set-dark').checked = document.documentElement.dataset.theme === 'dark';

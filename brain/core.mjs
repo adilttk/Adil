@@ -2,7 +2,7 @@
 // disaridan bir "store" (get/set JSON) alir, web Request -> Response dondurur.
 // Kulak/agiz olan her cihaz (iPhone sayfasi, Siri kisayolu, ileride takilabilir cihaz)
 // ayni uc noktalarla konusur.
-import { pbkdf2Sync, randomBytes, timingSafeEqual } from 'node:crypto';
+import { createHash, pbkdf2Sync, randomBytes, timingSafeEqual } from 'node:crypto';
 import Anthropic from '@anthropic-ai/sdk';
 
 const GROQ_BASE = () => globalThis.process?.env?.NERV_GROQ_BASE || 'https://api.groq.com/openai/v1';
@@ -38,16 +38,63 @@ Kurallar:
   Ekranlar soldan sağa 1, 2, 3 diye numaralıdır. Ekran söylenmezse 1 kullan, yer söylenmezse tam. "Ekranı ikiye böl" derse aynı ekrana sol ve sag pencereleri aç.
   Arama istenirse arama adresini kur, örneğin https://www.google.com/search?q=... ya da https://www.youtube.com/results?search_query=... (boşluk yerine +).
   Komutlar sesli okunmaz; sesli kısımda yalnızca ne yaptığını kısaca söyle, adresi okuma.
+- Bilgisayar: Adil bilgisayarda bir program, klasör ya da dosya açmanı, pencereyi taşımanı, sesi ayarlamanı, müziği yönetmeni ya da ekranı kilitlemeni isterse şu komutları kullan (değerde boşluk varsa tırnak içine al):
+  [[PC is=program ad="<program adı, örneğin chrome, edge, not defteri, hesap makinesi, dosya gezgini, spotify, word, excel, vs code>"]]
+  [[PC is=klasor yol="<masaüstü|belgeler|indirilenler|resimler|müzik|videolar ya da tam yol>"]]
+  [[PC is=adres adres=<tam https adresi>]] (siteyi bilgisayarın kendi tarayıcısında açar; Adil "bilgisayarda aç" derse bunu kullan)
+  [[PC is=pencere ekran=<numara> yer=<tam|sol|sag|ust|alt|sol-ust|sag-ust|sol-alt|sag-alt>]] (öndeki pencereyi taşır)
+  [[PC is=ses yon=<ac|kis|sessiz> kac=<1-10>]]
+  [[PC is=medya tus=<oynat|sonraki|onceki>]]
+  [[PC is=kilitle]]
+  Dosya silme, taşıma, yazı yazma, komut çalıştırma, ödeme ve şifre işlerini yapamazsın; istenirse yapamadığını tek cümleyle söyle.
 - "Son duyduklarım" bölümü Adil'in sana seslenmeden söyledikleridir. Bunları yalnızca bağlam olarak kullan, kendiliğinden yorumlama.`;
 
-const ACTION_RE = /\[\[\s*(AC|AÇ|KAPAT)\b([^\]]*)\]\]/giu;
+const ACTION_RE = /\[\[\s*(AC|AÇ|KAPAT|PC)\b([^\]]*)\]\]/giu;
 const PLACES = new Set(['tam', 'sol', 'sag', 'ust', 'alt', 'sol-ust', 'sag-ust', 'sol-alt', 'sag-alt']);
+const ascii = (s) => String(s || '').toLocaleLowerCase('tr').replace(/ğ/g, 'g').replace(/ü/g, 'u').replace(/ş/g, 's').replace(/ı/g, 'i').replace(/ö/g, 'o').replace(/ç/g, 'c');
 
-/** Cevaptaki [[AC ...]] / [[KAPAT ...]] komutlarini ayirir. */
+/** [[PC ...]] komutunu bilgisayar yardimcisinin anlayacagi bicime cevirir; bilinmeyen is atilir. */
+export function pcAction(args) {
+  const get = (k) => {
+    const m = args.match(new RegExp(`${k}\\s*=\\s*(?:"([^"]*)"|([^\\s\\]]+))`, 'iu'));
+    return m ? (m[1] ?? m[2]).trim().slice(0, 300) : '';
+  };
+  const is = ascii(get('is'));
+  if (is === 'program') return get('ad') ? { type: 'pc', do: 'app', name: get('ad') } : null;
+  if (is === 'klasor' || is === 'dosya') return get('yol') ? { type: 'pc', do: 'path', path: get('yol') } : null;
+  if (is === 'adres') {
+    let url = get('adres') || get('url');
+    if (url && !/^https?:\/\//i.test(url)) url = `https://${url}`;
+    try { url = new URL(url).href; } catch { return null; }
+    return /^https?:/i.test(url) ? { type: 'pc', do: 'url', url } : null;
+  }
+  if (is === 'pencere') {
+    const place = ascii(get('yer') || 'tam');
+    return { type: 'pc', do: 'window', screen: Math.min(9, Math.max(1, Number(get('ekran')) || 1)), place: PLACES.has(place) ? place : 'tam' };
+  }
+  if (is === 'ses') {
+    const dir = ascii(get('yon'));
+    if (!['ac', 'kis', 'sessiz'].includes(dir)) return null;
+    return { type: 'pc', do: 'volume', dir, steps: Math.min(10, Math.max(1, Number(get('kac')) || 2)) };
+  }
+  if (is === 'medya') {
+    const key = ascii(get('tus'));
+    return ['oynat', 'sonraki', 'onceki'].includes(key) ? { type: 'pc', do: 'media', key } : null;
+  }
+  if (is === 'kilitle') return { type: 'pc', do: 'lock' };
+  return null;
+}
+
+/** Cevaptaki [[AC ...]] / [[KAPAT ...]] / [[PC ...]] komutlarini ayirir. */
 export function extractActions(reply) {
   const actions = [];
   const text = String(reply || '').replace(ACTION_RE, (_, verb, args) => {
     const get = (k) => (args.match(new RegExp(`${k}\\s*=\\s*"?([^"\\s\\]]+)`, 'iu')) || [])[1];
+    if (/^pc$/i.test(verb)) {
+      const a = pcAction(args);
+      if (a) actions.push(a);
+      return '';
+    }
     if (/kapat/i.test(verb)) {
       const e = (get('ekran') || 'hepsi').toLowerCase();
       actions.push({ type: 'close', screen: /^\d+$/.test(e) ? Number(e) : 'all' });
@@ -291,6 +338,39 @@ async function replyWithClaude(store, config, system, messages, { search = false
     .trim();
 }
 
+// ---- Bilgisayar yardimcisi -------------------------------------------------
+// Yardimci (desktop/nerv-pc.mjs) disari dogru baglanir, ayri bir cihaz anahtariyla kimligini kanitlar.
+// Nerv sifresi bilgisayarda tutulmaz; anahtarin yalnizca ozeti saklanir.
+
+const PC_STALE_MS = 60_000; // bu kadar eski komut artik calistirilmaz
+const PC_SEEN_MS = 30_000; // "son gorulme" en fazla bu siklikla yazilir
+const sha256 = (s) => createHash('sha256').update(String(s)).digest('hex');
+
+async function pcDevice(store, req) {
+  const key = req.headers.get('x-nerv-device') || '';
+  const pc = await store.get('pc');
+  if (!pc?.hash || key.length < 20) return null;
+  const a = Buffer.from(sha256(key), 'hex');
+  const b = Buffer.from(pc.hash, 'hex');
+  return a.length === b.length && timingSafeEqual(a, b) ? pc : null;
+}
+
+/** Komutlari yardimcinin kuyruguna koyar. Yardimci eslesmemisse false. */
+async function queuePc(store, actions) {
+  const pc = await store.get('pc');
+  if (!pc?.hash) return false;
+  const now = Date.now();
+  const queue = ((await store.get('pcqueue')) || []).filter((c) => now - c.at < PC_STALE_MS);
+  for (const action of actions) queue.push({ id: randomBytes(6).toString('hex'), at: now, action });
+  await store.set('pcqueue', queue.slice(-20));
+  return true;
+}
+
+async function pcStatus(store) {
+  const [pc, log] = await Promise.all([store.get('pc'), store.get('pclog')]);
+  return { paired: !!pc?.hash, createdAt: pc?.createdAt || null, seenAt: pc?.seenAt || null, log: (log || []).slice(-10) };
+}
+
 // ---- Hafiza --------------------------------------------------------------
 
 async function loadMemory(store) {
@@ -320,9 +400,15 @@ async function converse(store, config, text, memory, screens = 1) {
   const raw = plan.claude
     ? await replyWithClaude(store, config, system, messages, { search: plan.search })
     : await replyWithGroq(config, system, messages);
-  const { text: reply, actions } = extractActions(raw);
+  const { text: reply, actions: all } = extractActions(raw);
+  const pc = all.filter((a) => a.type === 'pc');
+  const actions = all.filter((a) => a.type !== 'pc');
+  if (pc.length) {
+    const sent = await queuePc(store, pc);
+    if (!sent) notice = [notice, 'Bilgisayar yardımcısı bağlı değil; bilgisayar komutu gönderilemedi.'].filter(Boolean).join(' ');
+  }
   // Hafizada ne acildigi kalsin ki "onu kapat" gibi sorular anlasilsin
-  const note = actions.map((a) => (a.type === 'open' ? `[[AC adres=${a.url} ekran=${a.screen} yer=${a.place}]]` : `[[KAPAT ekran=${a.screen === 'all' ? 'hepsi' : a.screen}]]`)).join(' ');
+  const note = all.map((a) => (a.type === 'open' ? `[[AC adres=${a.url} ekran=${a.screen} yer=${a.place}]]` : a.type === 'close' ? `[[KAPAT ekran=${a.screen === 'all' ? 'hepsi' : a.screen}]]` : `(bilgisayara gönderildi: ${a.do} ${a.name || a.path || a.url || a.dir || a.key || a.place || ''})`)).join(' ');
   const next = [...history, { role: 'user', content: text, t: stamp() }, { role: 'assistant', content: note ? `${reply} ${note}` : reply, t: stamp() }];
   await store.set('history', next.slice(-HISTORY_TURNS));
   return { reply, actions, notice };
@@ -438,6 +524,28 @@ export async function handle(req, store) {
     }
 
     if (!config) return json({ error: 'Kurulum yapılmamış.' }, 409);
+
+    // Bilgisayar yardimcisinin kendi uc noktalari: sifre degil cihaz anahtari ister
+    if (path === '/api/pc/poll' || path === '/api/pc/result') {
+      const pc = await pcDevice(store, req);
+      if (!pc) return json({ error: 'Cihaz anahtarı geçersiz.' }, 401);
+      const now = Date.now();
+      if (!pc.seenAt || now - pc.seenAt > PC_SEEN_MS) await store.set('pc', { ...pc, seenAt: now });
+      if (path === '/api/pc/poll' && req.method === 'GET') {
+        const queue = (await store.get('pcqueue')) || [];
+        if (!queue.length) return json({ commands: [] });
+        await store.set('pcqueue', []);
+        return json({ commands: queue.filter((c) => now - c.at < PC_STALE_MS).map(({ id, action }) => ({ id, action })) });
+      }
+      if (path === '/api/pc/result' && req.method === 'POST') {
+        const body = await req.json().catch(() => ({}));
+        const entry = { t: stamp(), id: String(body.id || '').slice(0, 20), do: String(body.do || '').slice(0, 20), ok: !!body.ok, message: String(body.message || '').slice(0, 200) };
+        await store.set('pclog', [...((await store.get('pclog')) || []), entry].slice(-50));
+        return json({ ok: true });
+      }
+      return json({ error: 'Bulunamadı.' }, 404);
+    }
+
     const auth = await checkPassword(store, config, req);
     if (auth.locked) return lockedError(auth.locked);
     if (!auth.ok) return json({ error: 'Şifre yanlış.' }, 401);
@@ -489,6 +597,20 @@ export async function handle(req, store) {
         if (e instanceof AgendaError) return json({ error: e.message }, 503);
         throw e;
       }
+    }
+
+    // Bilgisayar yardimcisi yonetimi (Ayarlar ekranindan, sifreyle)
+    if (path === '/api/pc' && req.method === 'GET') return json(await pcStatus(store));
+    if (path === '/api/pc/pair' && req.method === 'POST') {
+      const key = randomBytes(24).toString('base64url');
+      await store.set('pc', { hash: sha256(key), createdAt: Date.now(), seenAt: null });
+      await store.set('pcqueue', []);
+      return json({ key }); // anahtar yalnizca bir kez gosterilir
+    }
+    if (path === '/api/pc' && req.method === 'DELETE') {
+      await store.set('pc', null);
+      await store.set('pcqueue', []);
+      return json({ ok: true });
     }
 
     if (path === '/api/memory' && req.method === 'DELETE') {

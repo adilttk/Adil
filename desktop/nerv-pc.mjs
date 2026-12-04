@@ -1,0 +1,234 @@
+// Nerv bilgisayar yardimcisi (ilk surum, Windows).
+// Disari dogru baglanir (port acmaz), Nerv'in kuyruguna birakilan komutlari ceker,
+// yalnizca IZIN LISTESINDEKI isleri yapar ve her seyi yerel gunluge yazar.
+//
+//   node nerv-pc.mjs eslestir <nerv adresi> <cihaz anahtari>   ilk kurulum
+//   node nerv-pc.mjs                                           calistir
+//   node nerv-pc.mjs --kuru                                    hicbir sey yapmadan ne yapacagini yazar
+//   node nerv-pc.mjs durdur                                    calisan yardimciyi durdurur
+//
+// Bu surumde YAPILMAYANLAR: dosya silme/tasima, istege bagli komut calistirma,
+// klavyeden yazi yazma, odeme ve sifre isleri.
+import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+export const HOME_DIR = process.env.NERV_PC_DIR || path.join(process.env.LOCALAPPDATA || os.homedir(), 'NervPC');
+const CONFIG = path.join(HOME_DIR, 'config.json');
+const LOG = path.join(HOME_DIR, 'nerv-pc.log');
+const STOP = path.join(HOME_DIR, 'DURDUR');
+const POLL_MS = 2000;
+
+const ascii = (s) => String(s || '').toLocaleLowerCase('tr').replace(/ğ/g, 'g').replace(/ü/g, 'u').replace(/ş/g, 's').replace(/ı/g, 'i').replace(/ö/g, 'o').replace(/ç/g, 'c').replace(/[^a-z0-9]+/g, ' ').trim();
+
+/** Acilabilecek programlar. Anahtar: soylenen ad (sade harf), deger: Windows "start" hedefi. */
+export const APPS = {
+  chrome: 'chrome', 'google chrome': 'chrome',
+  edge: 'msedge', 'microsoft edge': 'msedge',
+  firefox: 'firefox',
+  'not defteri': 'notepad', notepad: 'notepad',
+  'hesap makinesi': 'calc', calculator: 'calc',
+  'dosya gezgini': 'explorer', dosyalar: 'explorer', explorer: 'explorer', 'bilgisayarim': 'explorer',
+  spotify: 'spotify:',
+  whatsapp: 'whatsapp:',
+  ayarlar: 'ms-settings:',
+  word: 'winword', excel: 'excel', powerpoint: 'powerpnt', outlook: 'outlook',
+  'vs code': 'code', vscode: 'code', 'visual studio code': 'code',
+  paint: 'mspaint',
+  'gorev yoneticisi': 'taskmgr',
+};
+
+/** Bilinen klasor adlari. */
+const FOLDERS = { masaustu: 'Desktop', belgeler: 'Documents', indirilenler: 'Downloads', resimler: 'Pictures', muzik: 'Music', videolar: 'Videos' };
+
+/** Acilmasina izin verilmeyen dosya turleri (program ya da betik calistirmasin). */
+const BLOCKED_EXT = new Set(['.exe', '.com', '.bat', '.cmd', '.ps1', '.psm1', '.vbs', '.vbe', '.js', '.jse', '.wsf', '.wsh', '.msi', '.msp', '.scr', '.pif', '.lnk', '.reg', '.cpl', '.hta', '.jar', '.url', '.appref-ms', '.application', '.gadget', '.inf', '.sct', '.dll', '.sys']);
+
+const PLACES = new Set(['tam', 'sol', 'sag', 'ust', 'alt', 'sol-ust', 'sag-ust', 'sol-alt', 'sag-alt']);
+const VK = { ac: 175, kis: 174, sessiz: 173, oynat: 179, sonraki: 176, onceki: 177 };
+
+const WINDOW_PS = `
+Add-Type -AssemblyName System.Windows.Forms
+Add-Type @'
+using System; using System.Runtime.InteropServices;
+public class NervW {
+  [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int c);
+  [DllImport("user32.dll")] public static extern bool MoveWindow(IntPtr h, int x, int y, int w, int hh, bool r);
+}
+'@
+[NervW]::SetProcessDPIAware() | Out-Null
+$s = @([System.Windows.Forms.Screen]::AllScreens | Sort-Object { $_.Bounds.X })
+$i = [Math]::Min([int]$env:NERV_SCREEN, $s.Count) - 1
+$a = $s[$i].WorkingArea
+$x = $a.X; $y = $a.Y; $w = $a.Width; $h = $a.Height
+switch ($env:NERV_PLACE) {
+  'sol' { $w = [int]($w / 2) }
+  'sag' { $x += [int]($w / 2); $w = [int]($w / 2) }
+  'ust' { $h = [int]($h / 2) }
+  'alt' { $y += [int]($h / 2); $h = [int]($h / 2) }
+  'sol-ust' { $w = [int]($w / 2); $h = [int]($h / 2) }
+  'sag-ust' { $x += [int]($w / 2); $w = [int]($w / 2); $h = [int]($h / 2) }
+  'sol-alt' { $y += [int]($h / 2); $w = [int]($w / 2); $h = [int]($h / 2) }
+  'sag-alt' { $x += [int]($w / 2); $y += [int]($h / 2); $w = [int]($w / 2); $h = [int]($h / 2) }
+}
+$hw = [NervW]::GetForegroundWindow()
+[NervW]::ShowWindow($hw, 9) | Out-Null
+[NervW]::MoveWindow($hw, $x, $y, $w, $h, $true) | Out-Null
+`;
+
+const KEYS_PS = `$w = New-Object -ComObject WScript.Shell; for ($n = 0; $n -lt [int]$env:NERV_TIMES; $n++) { $w.SendKeys([string][char][int]$env:NERV_VK) }`;
+
+function ps(script, env) {
+  return { cmd: 'powershell.exe', args: ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')], env };
+}
+
+/**
+ * Bir komutu calistirilacak surece cevirir; izin listesinde degilse hata firlatir.
+ * Hicbir sey calistirmaz (testlerde ve --kuru modunda kullanilir).
+ * Kullanicinin verdigi degerler asla kabuga (cmd/powershell metnine) yazilmaz: ya argumandir ya ortam degiskeni.
+ * @returns {{cmd:string, args:string[], env?:Record<string,string>, say:string}}
+ */
+export function plan(action, { apps = {}, home = os.homedir(), exists = fs.existsSync } = {}) {
+  if (!action || typeof action !== 'object') throw new Error('Komut bozuk.');
+  switch (action.do) {
+    case 'app': {
+      const key = ascii(action.name);
+      const target = APPS[key];
+      const own = Object.entries(apps).find(([k]) => ascii(k) === key)?.[1];
+      if (target) return { cmd: 'cmd.exe', args: ['/d', '/c', 'start', '""', target], verbatim: true, say: `program: ${key}` };
+      if (own && exists(own)) return { cmd: own, args: [], detached: true, say: `program: ${key}` };
+      throw new Error(`"${action.name}" izin listesinde yok. Eklemek için config.json içindeki "apps" bölümüne yaz.`);
+    }
+    case 'path': {
+      const raw = String(action.path || '').trim();
+      const known = FOLDERS[ascii(raw)];
+      let p = known ? [path.join(home, known), path.join(home, 'OneDrive', known)].find((x) => exists(x)) : raw;
+      if (!p || !path.isAbsolute(p)) throw new Error('Klasör bulunamadı ya da tam yol değil.');
+      p = path.normalize(p);
+      if (!exists(p)) throw new Error('Böyle bir dosya ya da klasör yok.');
+      if (BLOCKED_EXT.has(path.extname(p).toLowerCase())) throw new Error('Program ya da betik dosyaları açılmaz.');
+      return { cmd: 'explorer.exe', args: [p], say: `aç: ${p}` };
+    }
+    case 'url': {
+      let u;
+      try { u = new URL(String(action.url)); } catch { throw new Error('Adres bozuk.'); }
+      if (u.protocol !== 'https:' && u.protocol !== 'http:') throw new Error('Yalnızca http/https adresleri açılır.');
+      return { cmd: 'rundll32.exe', args: ['url.dll,FileProtocolHandler', u.href], say: `site: ${u.href}` };
+    }
+    case 'window': {
+      const screen = Math.min(9, Math.max(1, Math.floor(Number(action.screen)) || 1));
+      const place = PLACES.has(action.place) ? action.place : 'tam';
+      return { ...ps(WINDOW_PS, { NERV_SCREEN: String(screen), NERV_PLACE: place }), say: `pencere: ekran ${screen} ${place}` };
+    }
+    case 'volume': {
+      if (!['ac', 'kis', 'sessiz'].includes(action.dir)) throw new Error('Ses yönü bilinmiyor.');
+      const times = action.dir === 'sessiz' ? 1 : Math.min(10, Math.max(1, Math.floor(Number(action.steps)) || 2)) * 2;
+      return { ...ps(KEYS_PS, { NERV_VK: String(VK[action.dir]), NERV_TIMES: String(times) }), say: `ses: ${action.dir}` };
+    }
+    case 'media': {
+      if (!['oynat', 'sonraki', 'onceki'].includes(action.key)) throw new Error('Medya tuşu bilinmiyor.');
+      return { ...ps(KEYS_PS, { NERV_VK: String(VK[action.key]), NERV_TIMES: '1' }), say: `medya: ${action.key}` };
+    }
+    case 'lock':
+      return { cmd: 'rundll32.exe', args: ['user32.dll,LockWorkStation'], say: 'ekranı kilitle' };
+    default:
+      throw new Error(`"${action.do}" bu sürümde kapalı.`);
+  }
+}
+
+function log(entry) {
+  const line = JSON.stringify({ t: new Date().toISOString(), ...entry });
+  console.log(line);
+  try { fs.appendFileSync(LOG, `${line}\n`); } catch { /* gunluk yazilamadiysa da devam */ }
+}
+
+function run(p) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(p.cmd, p.args, { env: { ...process.env, ...(p.env || {}) }, windowsHide: true, windowsVerbatimArguments: !!p.verbatim, detached: !!p.detached, stdio: 'ignore' });
+    child.on('error', reject);
+    if (p.detached) { child.unref(); return resolve(); }
+    const timer = setTimeout(() => { child.kill(); reject(new Error('zaman aşımı')); }, 15000);
+    child.on('exit', (code) => { clearTimeout(timer); code === 0 || p.cmd === 'explorer.exe' ? resolve() : reject(new Error(`çıkış kodu ${code}`)); });
+  });
+}
+
+function readConfig() {
+  try { return JSON.parse(fs.readFileSync(CONFIG, 'utf8')); } catch { return null; }
+}
+
+async function call(cfg, p, body) {
+  const res = await fetch(new URL(p, cfg.server), {
+    method: body ? 'POST' : 'GET',
+    headers: { 'x-nerv-device': cfg.key, ...(body ? { 'content-type': 'application/json' } : {}) },
+    body: body ? JSON.stringify(body) : undefined,
+    signal: AbortSignal.timeout(15000),
+  });
+  if (res.status === 401) throw Object.assign(new Error('Cihaz anahtarı geçersiz (Ayarlar\'dan bağlantı kaldırılmış olabilir).'), { fatal: true });
+  if (!res.ok) throw new Error(`sunucu ${res.status}`);
+  return res.json();
+}
+
+async function main(argv) {
+  fs.mkdirSync(HOME_DIR, { recursive: true });
+  const [cmd, a1, a2] = argv;
+  if (cmd === 'eslestir') {
+    if (!a1 || !a2) throw new Error('Kullanım: node nerv-pc.mjs eslestir <nerv adresi> <cihaz anahtarı>');
+    const server = new URL(a1).origin;
+    const old = readConfig() || {};
+    const cfg = { apps: {}, ...old, server, key: a2.trim() };
+    await call(cfg, '/api/pc/poll'); // anahtar calisiyor mu
+    fs.writeFileSync(CONFIG, JSON.stringify(cfg, null, 2));
+    log({ olay: 'eslesti', server });
+    return;
+  }
+  if (cmd === 'durdur') {
+    fs.writeFileSync(STOP, 'durdur');
+    console.log('Durdurma isteği bırakıldı; yardımcı birkaç saniye içinde kapanır.');
+    return;
+  }
+  const dry = cmd === '--kuru';
+  const cfg = readConfig();
+  if (!cfg?.server || !cfg?.key) throw new Error('Önce eşleştir: node nerv-pc.mjs eslestir <nerv adresi> <cihaz anahtarı>');
+  try { fs.unlinkSync(STOP); } catch { /* yoksa sorun yok */ }
+  process.title = 'Nerv PC Yardimcisi';
+  log({ olay: 'basladi', server: cfg.server, kuru: dry });
+  let wait = POLL_MS;
+  for (;;) {
+    if (fs.existsSync(STOP)) {
+      try { fs.unlinkSync(STOP); } catch { /* */ }
+      log({ olay: 'durduruldu' });
+      return;
+    }
+    try {
+      const { commands = [] } = await call(cfg, '/api/pc/poll');
+      wait = POLL_MS;
+      for (const c of commands) {
+        let ok = true;
+        let message = '';
+        try {
+          const p = plan(c.action, { apps: cfg.apps || {} });
+          message = p.say;
+          if (!dry) await run(p);
+        } catch (e) {
+          ok = false;
+          message = e.message;
+        }
+        log({ olay: 'komut', id: c.id, do: c.action?.do, ok, message, kuru: dry });
+        await call(cfg, '/api/pc/result', { id: c.id, do: c.action?.do, ok, message }).catch(() => {});
+      }
+    } catch (e) {
+      log({ olay: 'hata', message: e.message });
+      if (e.fatal) process.exit(2);
+      wait = Math.min(wait * 2, 30000); // ag yoksa yavasla
+    }
+    await new Promise((r) => setTimeout(r, wait));
+  }
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  main(process.argv.slice(2)).catch((e) => { console.error(e.message); process.exit(1); });
+}

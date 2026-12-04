@@ -92,3 +92,8 @@ input[type=range] { width: 100%; accent-color: var(--accent); }
   #app { max-width: 720px; }
   .orb { width: 280px; }
 }
+
+/* Bilgisayar yardimcisi */
+code.key { display: block; padding: 10px 12px; margin: 8px 0; border-radius: 12px; background: var(--me); font-size: 15px; user-select: all; overflow-wrap: anywhere; }
+.col button { margin-top: 8px; }
+.pclog { margin: 8px 0 0; padding-left: 0; list-style: none; font-size: 13px; }
