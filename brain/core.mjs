@@ -134,12 +134,10 @@ async function replyWithGroq(config, system, messages) {
 
 async function replyWithClaude(config, system, messages) {
   const client = new Anthropic({ apiKey: config.anthropicKey });
-  const response = await client.beta.messages.create({
-    model: config.claudeModel || 'claude-opus-5-5',
+  const response = await client.messages.create({
+    model: config.claudeModel || 'claude-haiku-5-5',
     max_tokens: 16000,
     output_config: { effort: 'low' }, // sesli cevapta hiz onemli
-    betas: ['server-side-fallback-2026-07-01'],
-    fallbacks: 'default',
     system,
     messages,
   });
