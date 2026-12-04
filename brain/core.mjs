@@ -10,8 +10,10 @@ const HISTORY_TURNS = 40; // saklanan son mesaj sayisi
 const JOURNAL_LINES = 400; // saklanan son "duyduklarim" satiri
 const JOURNAL_CONTEXT = 25; // cevap uretirken beyne verilen son satir
 
-// Whisper'in "Nerv" kelimesini yazabilecegi bicimler
-const WAKE_RE = /(^|[^\p{L}])(n[eöé]r[vfwb]e?|nerv[\p{L}]*|nörf|nerf)(?=$|[^\p{L}])/iu;
+// Whisper'in "Nerv" kelimesini yazabilecegi bicimler. Cumlenin basinda, ortasinda ya da
+// sonunda gecebilir; ekleri de kapsar (Nerv'e, Nerve, Nervcim). Kelime siniri sarttir,
+// boylece "konservatuvar" gibi kelimeler tetiklemez.
+const WAKE_RE = /(^|[^\p{L}])(n[eöéä]r[vfwb][\p{L}]*|merv|nörf|nerf)(?=$|[^\p{L}])/iu;
 // Whisper'in sessizlikte uydurdugu bilinen cumleler
 const HALLUCINATIONS = [
   /altyaz[ıi]\s*m\.?\s*k\.?/i,

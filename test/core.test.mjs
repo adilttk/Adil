@@ -71,3 +71,14 @@ test('yanki sunucuda cevaplanmaz', async () => {
     globalThis.fetch = realFetch;
   }
 });
+
+import { containsWake } from '../brain/core.mjs';
+
+test('"Nerv" cumlenin basinda, ortasinda ve sonunda yakalanir', () => {
+  for (const t of ['Nerv, saat kaç?', 'Bugün hava nasıl Nerv?', 'saat kaç nerv', "Nerv'e sorayım bakalım", 'Nerve bir bak', 'Nerf hava nasıl', 'Hey Nervcim gündem ne']) {
+    assert.equal(containsWake(t), true, t);
+  }
+  for (const t of ['Konservatuvara gittim', 'Bugün hava çok güzel', 'Sinirlerim bozuldu', 'Nerede kaldın']) {
+    assert.equal(containsWake(t), false, t);
+  }
+});
