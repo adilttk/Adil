@@ -14,6 +14,7 @@ export const TYPES = {
   notlar: 'Notlar',
   arastirma: 'Araştırmalar',
   projeler: 'Projeler',
+  raporlar: 'Raporlar',
   web: 'Web sayfası',
   bos: 'Boş',
 };
@@ -122,6 +123,7 @@ export function initPanels(ctx) {
       case 'notlar': return notlar(body);
       case 'arastirma': return poll(body, 10000, arastirma);
       case 'projeler': return poll(body, 30000, projeler);
+      case 'raporlar': return poll(body, 60000, raporlar);
       case 'web': return web(body, cfg, title);
       default: body.append(el('p', 'note', 'Boş panel. Köşeden içerik seç.'));
         return null;
@@ -265,6 +267,25 @@ export function initPanels(ctx) {
       const li = el('li');
       li.append(el('b', '', p.name), el('span', 'note', ` · ${p.notes} not${p.research ? `, ${p.research} araştırma` : ''}`));
       if (p.last) li.append(el('div', 'note', p.last));
+      ul.append(li);
+    }
+    body.replaceChildren(ul);
+  }
+
+  async function raporlar(body) {
+    const { reports = [], status = {} } = await ctx.api('/api/drive/reports');
+    if (!status.connected && !reports.length) { body.replaceChildren(el('p', 'note', 'Google Drive bağlı değil. Ayarlar > Google Drive raporları.')); return; }
+    if (!reports.length) { body.replaceChildren(el('p', 'note', status.lastError || `"${status.folderName}" klasöründe henüz rapor yok.`)); return; }
+    const ul = el('ul', 'plain jobs');
+    for (const r of [...reports].sort((a, b) => b.changedAt - a.changedAt).slice(0, 8)) {
+      const li = el('li');
+      li.append(el('b', '', r.project), el('span', 'note', ` · ${new Date(r.modifiedTime).toLocaleDateString('tr-TR', { day: 'numeric', month: 'short' })}`));
+      if (!r.unsupported) {
+        const b = el('button', 'link mini-btn', 'Oku');
+        b.addEventListener('click', () => ctx.openReport(r.id, 'drive'));
+        li.append(b);
+      }
+      li.append(el('div', 'note', r.summary));
       ul.append(li);
     }
     body.replaceChildren(ul);

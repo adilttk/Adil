@@ -87,7 +87,7 @@ setInterval(() => {
 }, 1000);
 
 let panels = null;
-const CONTENT_ALIASES = { altin: 'doviz', kur: 'doviz', dolar: 'doviz', site: 'web', sayfa: 'web', chrome: 'web', arastirmalar: 'arastirma', proje: 'projeler', gecmis: 'sohbet', konusma: 'sohbet', not: 'notlar', bilgisayarim: 'bilgisayar', butce: 'harcama', saat: 'saat' };
+const CONTENT_ALIASES = { altin: 'doviz', kur: 'doviz', dolar: 'doviz', site: 'web', sayfa: 'web', chrome: 'web', arastirmalar: 'arastirma', proje: 'projeler', rapor: 'raporlar', drive: 'raporlar', gecmis: 'sohbet', konusma: 'sohbet', not: 'notlar', bilgisayarim: 'bilgisayar', butce: 'harcama', saat: 'saat' };
 function contentFrom(s) {
   const t = String(s || '').toLocaleLowerCase('tr').replace(/ğ/g, 'g').replace(/ü/g, 'u').replace(/ş/g, 's').replace(/ı/g, 'i').replace(/ö/g, 'o').replace(/ç/g, 'c').replace(/[^a-z]/g, '');
   if (TYPES[t]) return t;
@@ -96,11 +96,20 @@ function contentFrom(s) {
 
 /** Arastirma raporunu ayri ekranda gosterir. */
 let reportSummary = '';
-async function openReport(id) {
+async function openReport(id, source) {
   show('report');
+  $('report-kind').textContent = source === 'drive' ? 'Drive raporu' : 'Araştırma';
   $('report-title').textContent = 'Yükleniyor...';
   $('report-body').textContent = '';
   try {
+    if (source === 'drive') {
+      const f = await api(`/api/drive/reports/${encodeURIComponent(id)}`);
+      $('report-title').textContent = `${f.project} · ${f.name}`;
+      $('report-meta').textContent = `Drive · son değişiklik: ${new Date(f.modifiedTime).toLocaleString('tr-TR')}${f.diff && !f.isNew ? ` · +${f.diff.added.length} / -${f.diff.removed.length} satır` : ''}`;
+      $('report-body').textContent = `DEĞİŞİKLİK ÖZETİ: ${f.summary}\n\n${f.text || ''}`;
+      reportSummary = f.summary || '';
+      return;
+    }
     const j = await api(`/api/research/${encodeURIComponent(id)}`);
     $('report-title').textContent = j.topic;
     $('report-meta').textContent = `${j.project ? `Proje: ${j.project} · ` : ''}${j.status} · ${j.cost ? `${j.cost.toFixed(2)} $` : ''}`;
@@ -664,6 +673,10 @@ function runActions(actions) {
       if (panels && slot && type) panels.set(slot, type, a.url);
       continue;
     }
+    if (a.type === 'report') {
+      openReport(a.id, a.source);
+      continue;
+    }
     if (a.type === 'close') {
       state.windows = state.windows.filter((w) => {
         if (a.screen !== 'all' && w.screen !== a.screen) return !w.win.closed;
@@ -838,6 +851,66 @@ async function showSpend() {
   } catch { /* gosterilemedi */ }
 }
 
+/** Ayarlar: Google Drive raporlari. Sirlar yalnizca gonderilir, hicbir zaman geri okunmaz. */
+async function showDrive(msg) {
+  try {
+    const s = await api('/api/drive');
+    const when = s.lastCheck ? ` Son kontrol: ${new Date(s.lastCheck).toLocaleString('tr-TR')}, ${s.files} dosya.` : '';
+    const line = !s.hasClient ? 'Ayarlanmadı.' : !s.connected ? 'İstemci kayıtlı, Google ile bağlanılmadı.' : `Bağlı · klasör: ${s.folderName}.${when}`;
+    $('set-drive-info').textContent = [msg, line, s.lastError ? `Son hata: ${s.lastError}` : ''].filter(Boolean).join(' ');
+    $('set-drive-folder').value = s.folderName;
+    $('set-drive-id').placeholder = s.hasClient ? 'Kayıtlı (değiştirmek için yeni kimliği yaz)' : '....apps.googleusercontent.com';
+    $('set-drive-connect').hidden = !s.hasClient;
+    $('set-drive-connect').textContent = s.connected ? 'Google ile yeniden bağlan' : 'Google ile bağlan';
+    $('set-drive-check').hidden = !s.connected;
+    $('set-drive-off').hidden = !s.hasClient;
+  } catch (err) {
+    $('set-drive-info').textContent = err.message;
+  }
+}
+$('set-drive-save').addEventListener('click', async () => {
+  try {
+    await api('/api/drive', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ clientId: $('set-drive-id').value, clientSecret: $('set-drive-secret').value, folderName: $('set-drive-folder').value, refreshToken: $('set-drive-refresh').value }) });
+    for (const id of ['set-drive-id', 'set-drive-secret', 'set-drive-refresh']) $(id).value = '';
+    showDrive('Kaydedildi.');
+  } catch (err) {
+    $('set-drive-info').textContent = err.message;
+  }
+});
+$('set-drive-connect').addEventListener('click', async () => {
+  // Pencereyi tiklamayla hemen ac (tarayici engellemesin), adresi sonra ver
+  const win = window.open('about:blank', 'nerv-google');
+  try {
+    const { url } = await api('/api/drive/connect', { method: 'POST' });
+    if (win) win.location.href = url;
+    else location.href = url;
+    $('set-drive-info').textContent = 'Google penceresinde hesabını seç ve izin ver, sonra buraya dön.';
+  } catch (err) {
+    win?.close();
+    $('set-drive-info').textContent = err.message;
+  }
+});
+$('set-drive-check').addEventListener('click', async () => {
+  $('set-drive-info').textContent = 'Kontrol ediliyor...';
+  try {
+    const r = await api('/api/drive/check', { method: 'POST', timeoutMs: 120000 });
+    showDrive(r.busy ? 'Başka bir kontrol sürüyor.' : r.changed.length ? `${r.changed.length} rapor değişmiş.` : 'Değişiklik yok.');
+    panels?.refresh('raporlar');
+  } catch (err) {
+    showDrive(err.message);
+  }
+});
+$('set-drive-off').addEventListener('click', async () => {
+  if (!confirm('Drive bağlantısı ve kayıtlı Google bilgileri silinsin mi? Google tarafındaki izin de geri alınır.')) return;
+  try {
+    await api('/api/drive', { method: 'DELETE' });
+    showDrive('Kaldırıldı.');
+  } catch (err) {
+    $('set-drive-info').textContent = err.message;
+  }
+});
+window.addEventListener('focus', () => { if (!$('view-settings').hidden) showDrive(); });
+
 /** Ayarlar: bilgisayar yardimcisinin durumu. */
 async function showPc() {
   try {
@@ -880,6 +953,7 @@ $('set-pc-unpair').addEventListener('click', async () => {
 $('open-settings').addEventListener('click', () => {
   showSpend();
   showPc();
+  showDrive();
   $('set-journal').checked = state.journal;
   $('set-barge').checked = state.bargeIn;
   $('set-barge-level').value = state.bargeLevel;

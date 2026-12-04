@@ -11,8 +11,8 @@ const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '
 
 await mkdir(DIR, { recursive: true });
 const store = {
-  get: async (k) => { try { return JSON.parse(await readFile(join(DIR, `${k}.json`), 'utf8')); } catch { return null; } },
-  set: async (k, v) => { await writeFile(join(DIR, `${k}.json`), JSON.stringify(v)); },
+  get: async (k) => { try { return JSON.parse(await readFile(join(DIR, `${encodeURIComponent(k)}.json`), 'utf8')); } catch { return null; } },
+  set: async (k, v) => { await writeFile(join(DIR, `${encodeURIComponent(k)}.json`), JSON.stringify(v)); },
 };
 
 createServer(async (req, res) => {

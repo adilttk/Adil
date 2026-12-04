@@ -26,6 +26,7 @@ Hepsi `Authorization: Bearer <şifre>` başlığı ister.
 | `POST /api/hear?active=0\|1&journal=0\|1` | Gövdede WAV ses. Yazıya çevirir, "Nerv" geçiyorsa cevap üretir |
 | `POST /api/chat` | `{"text": "..."}` alır, `{"reply": "..."}` döner (Siri kısayolu bunu kullanır) |
 | `GET /api/memory`, `DELETE /api/memory` | Hafızayı okur ya da siler |
+| `GET/POST/DELETE /api/drive`, `POST /api/drive/connect`, `POST /api/drive/check`, `GET /api/drive/reports[/id]` | Google Drive raporları (salt okunur). Kurulum: [DRIVE-KURULUM.md](DRIVE-KURULUM.md). `GET /api/drive/callback` şifre istemez, tek kullanımlık `state` ile doğrulanır |
 
 ## Kilitli ekran: "Hey Siri, Nerv" kısayolu
 

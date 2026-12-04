@@ -1,7 +1,8 @@
 // Cloudflare'da beynin kapisi. Sayfa dosyalari "assets" olarak sunulur,
 // ayarlar ve hafiza tek bir Durable Object icinde (SQLite) durur.
 import { DurableObject } from 'cloudflare:workers';
-import { handle, getAgenda, runPendingResearch } from '../brain/core.mjs';
+import { handle, getAgenda, runPendingResearch, summarizer } from '../brain/core.mjs';
+import { syncDrive } from '../brain/drive.mjs';
 
 export class NervStore extends DurableObject {
   async get(key) {
@@ -40,9 +41,14 @@ export default {
     if (!url.pathname.startsWith('/api/')) return env.ASSETS.fetch(req);
     return handle(req, storeFor(env));
   },
-  // Her sabah 07:00 (Istanbul) gunun gundemini onceden hazirla
+  // Her sabah 07:00 (Istanbul) gunun gundemini hazirla ve Drive raporlarina bak
   async scheduled(event, env, ctx) {
     const store = storeFor(env);
-    ctx.waitUntil(store.get('config').then((config) => (config?.anthropicKey ? getAgenda(store, config) : null)).catch((e) => console.error('gundem:', e)));
+    ctx.waitUntil((async () => {
+      const config = await store.get('config');
+      if (!config) return;
+      if (config.anthropicKey) await getAgenda(store, config).catch((e) => console.error('gundem:', e));
+      if ((await store.get('drive'))?.refreshToken) await syncDrive(store, summarizer(store, config), { force: true }).catch((e) => console.error('drive:', e.message));
+    })());
   },
 };

@@ -4,6 +4,7 @@
 // ayni uc noktalarla konusur.
 import { createHash, pbkdf2Sync, randomBytes, timingSafeEqual } from 'node:crypto';
 import Anthropic from '@anthropic-ai/sdk';
+import { DriveError, driveStatus, saveDrive, authUrl, finishAuth, disconnectDrive, syncDrive, changesSpeech, readSpeech } from './drive.mjs';
 
 const GROQ_BASE = () => globalThis.process?.env?.NERV_GROQ_BASE || 'https://api.groq.com/openai/v1';
 const HISTORY_TURNS = 40; // saklanan son mesaj sayisi
@@ -48,13 +49,14 @@ Kurallar:
   [[PC is=kilitle]]
   Dosya silme, taşıma, yazı yazma, komut çalıştırma, ödeme ve şifre işlerini yapamazsın; istenirse yapamadığını tek cümleyle söyle.
 - Ekran panelleri: Nerv ekranında üstte iki büyük panel (sol, sag) ve altta beş küçük panel (alt1 ... alt5, soldan sağa) var. Adil bir panelde bir şey göstermeni isterse:
-  [[PANEL yer=<sol|sag|alt1|alt2|alt3|alt4|alt5> icerik=<sohbet|gundem|saat|hava|doviz|harcama|bilgisayar|notlar|arastirma|projeler|web|bos> adres=<yalnızca web için tam https adresi>]]
+  [[PANEL yer=<sol|sag|alt1|alt2|alt3|alt4|alt5> icerik=<sohbet|gundem|saat|hava|doviz|harcama|bilgisayar|notlar|arastirma|projeler|raporlar|web|bos> adres=<yalnızca web için tam https adresi>]]
   Örnek: "sağ panelde YouTube'u aç" -> [[PANEL yer=sag icerik=web adres=https://www.youtube.com]].
 - Araştırma: Adil açıkça bir konuyu "araştır" derse (kısa bir bilgi sorusu değil, araştırma işi) cevabına [[ARASTIR konu="<konu>" proje="<söylediyse proje adı>"]] ekle; sesli kısımda yalnızca "Araştırıyorum, bitince haber veririm." de.
 - Projeler: Adil "X projesine şunu not et / ekle" derse [[NOT proje="<X>" metin="<not>"]] ekle ve "Not ettim." de. Proje notları aşağıda verilmişse sorulduğunda onlardan cevap ver.
+- Drive raporları: Adil Google Drive'daki proje raporlarında ne değiştiğini sorarsa ("projelerde ne değişti", "raporlarda yeni ne var") yalnızca [[DRIVE is=degisenler]] yaz. Bir projenin son raporunu okumanı isterse yalnızca [[DRIVE is=oku proje="<proje adı>"]] yaz. Bu iki durumda başka bir şey yazma; cevabı sistem okur.
 - "Son duyduklarım" bölümü Adil'in sana seslenmeden söyledikleridir. Bunları yalnızca bağlam olarak kullan, kendiliğinden yorumlama.`;
 
-const ACTION_RE = /\[\[\s*(AC|AÇ|KAPAT|PC|PANEL|ARASTIR|ARAŞTIR|NOT)\b([^\]]*)\]\]/giu;
+const ACTION_RE = /\[\[\s*(AC|AÇ|KAPAT|PC|PANEL|ARASTIR|ARAŞTIR|NOT|DRIVE)\b([^\]]*)\]\]/giu;
 const PLACES = new Set(['tam', 'sol', 'sag', 'ust', 'alt', 'sol-ust', 'sag-ust', 'sol-alt', 'sag-alt']);
 const ascii = (s) => String(s || '').toLocaleLowerCase('tr').replace(/ğ/g, 'g').replace(/ü/g, 'u').replace(/ş/g, 's').replace(/ı/g, 'i').replace(/ö/g, 'o').replace(/ç/g, 'c');
 
@@ -102,6 +104,12 @@ export function extractActions(reply) {
     if (/^ara[sş]t[iı]r$/iu.test(verb)) {
       const topic = quoted('konu');
       if (topic) actions.push({ type: 'research', topic: topic.slice(0, 300), ...(quoted('proje') ? { project: quoted('proje').slice(0, 60) } : {}) });
+      return '';
+    }
+    if (/^drive$/i.test(verb)) {
+      const what = ascii(get('is') || '');
+      if (what.startsWith('oku')) { const project = quoted('proje'); if (project) actions.push({ type: 'drive', do: 'oku', project: project.slice(0, 80) }); }
+      else actions.push({ type: 'drive', do: 'degisenler' });
       return '';
     }
     if (/^not$/i.test(verb)) {
@@ -600,6 +608,22 @@ async function frameable(raw) {
   }
 }
 
+// ---- Drive raporlari ------------------------------------------------------
+
+const SUMMARY_SYSTEM = 'Sen Nerv\'sin. Adil\'in proje raporlarındaki değişiklikleri kısa, sesli okunacak düz Türkçe ile özetlersin. Yorum ve öneri ekleme.';
+
+/** Drive degisikliklerini ozetleyen fonksiyon: butce varsa Claude, yoksa ucretsiz model. */
+export function summarizer(store, config) {
+  return async (prompt) => {
+    const plan = await claudePlan(store, config);
+    const messages = [{ role: 'user', content: prompt }];
+    const out = plan.claude ? await replyWithClaude(store, config, SUMMARY_SYSTEM, messages, { maxTokens: 400 }) : await replyWithGroq(config, SUMMARY_SYSTEM, messages);
+    return extractActions(out).text;
+  };
+}
+
+const CALLBACK_PAGE = (ok, msg) => new Response(`<!DOCTYPE html><html lang="tr"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Nerv</title><body style="background:#04070d;color:#cfe8ff;font:18px system-ui;padding:32px"><h2>${ok ? 'Google Drive bağlandı ✓' : 'Bağlanamadı'}</h2><p>${msg.replace(/[<>&]/g, '')}</p><p><a href="/" style="color:#5fd4ff">Nerv'e dön</a></p></body></html>`, { status: ok ? 200 : 400, headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'referrer-policy': 'no-referrer' } });
+
 // ---- Hafiza --------------------------------------------------------------
 
 async function loadMemory(store) {
@@ -634,6 +658,8 @@ async function converse(store, config, text, memory, screens = 1, { followUp = f
   let system = `${SYSTEM_PROMPT}\n\nŞu an: ${nowTR()} (Türkiye saati).\nAdil'in şu an kullandığı ekran sayısı: ${screens}.`;
   const recent = journal.slice(-JOURNAL_CONTEXT);
   system += projectsContext(await loadProjects(store));
+  const driveIndex = (await store.get('drive:index')) || [];
+  if (driveIndex.length) system += `\n\nDrive'daki proje raporları: ${[...new Set(driveIndex.map((f) => f.project))].slice(0, 20).join(', ')}.`;
   if (recent.length) system += `\n\nSon duyduklarım:\n${recent.map((j) => `[${j.t}] ${j.text}`).join('\n')}`;
   if (followUp) system += '\n\nBu son cümlede "Nerv" denmedi; yalnızca az önceki konuşmanın devamı olabileceği için sana iletildi. Cümle sana yöneltilmiş açık bir soru ya da istek değilse (yarım, anlamsız, senin kendi cevabının yankısı ya da başkasıyla konuşma gibi görünüyorsa) yalnızca [[SESSIZ]] yaz, başka hiçbir şey yazma. Anlamadığını söyleme, soru sorma.';
   const messages = [...history.map((m) => ({ role: m.role, content: m.content })), { role: 'user', content: text }];
@@ -646,9 +672,21 @@ async function converse(store, config, text, memory, screens = 1, { followUp = f
     : await replyWithGroq(config, system, messages);
   if (followUp && SILENT_RE.test(raw)) return { reply: null, actions: [], notice, silent: true };
   const { text: spoken, actions: all } = extractActions(String(raw).replace(SILENT_RE, ''));
-  const reply = dropVocative(spoken);
+  let reply = dropVocative(spoken);
   const pc = all.filter((a) => a.type === 'pc');
-  const actions = all.filter((a) => !['pc', 'research', 'note'].includes(a.type));
+  const actions = all.filter((a) => !['pc', 'research', 'note', 'drive'].includes(a.type));
+  const drive = all.find((a) => a.type === 'drive');
+  if (drive) {
+    const summarize = summarizer(store, config);
+    try {
+      const r = drive.do === 'oku' ? await readSpeech(store, summarize, drive.project) : await changesSpeech(store, summarize);
+      reply = r.text;
+      if (r.id) actions.push({ type: 'report', source: 'drive', id: r.id });
+    } catch (e) {
+      if (!(e instanceof DriveError)) throw e;
+      reply = e.message;
+    }
+  }
   for (const a of all) {
     if (a.type === 'research') await queueResearch(store, a.topic, a.project);
     if (a.type === 'note') await addProjectNote(store, a.project, a.text);
@@ -658,7 +696,7 @@ async function converse(store, config, text, memory, screens = 1, { followUp = f
     if (!sent) notice = [notice, 'Bilgisayar yardımcısı bağlı değil; bilgisayar komutu gönderilemedi.'].filter(Boolean).join(' ');
   }
   // Hafizada ne acildigi kalsin ki "onu kapat" gibi sorular anlasilsin
-  const note = all.map((a) => (a.type === 'open' ? `[[AC adres=${a.url} ekran=${a.screen} yer=${a.place}]]` : a.type === 'close' ? `[[KAPAT ekran=${a.screen === 'all' ? 'hepsi' : a.screen}]]` : `(bilgisayara gönderildi: ${a.do} ${a.name || a.path || a.url || a.dir || a.key || a.place || ''})`)).join(' ');
+  const note = all.filter((a) => ['open', 'close', 'pc'].includes(a.type)).map((a) => (a.type === 'open' ? `[[AC adres=${a.url} ekran=${a.screen} yer=${a.place}]]` : a.type === 'close' ? `[[KAPAT ekran=${a.screen === 'all' ? 'hepsi' : a.screen}]]` : `(bilgisayara gönderildi: ${a.do} ${a.name || a.path || a.url || a.dir || a.key || a.place || ''})`)).join(' ');
   const next = [...history, { role: 'user', content: text, t: stamp() }, { role: 'assistant', content: note ? `${reply} ${note}` : reply, t: stamp() }];
   await store.set('history', next.slice(-HISTORY_TURNS));
   return { reply, actions, notice };
@@ -796,6 +834,17 @@ export async function handle(req, store) {
       return json({ error: 'Bulunamadı.' }, 404);
     }
 
+    // Google'in yonlendirmesi sifre tasimaz; tek kullanimlik "state" ile dogrulanir
+    if (path === '/api/drive/callback' && req.method === 'GET') {
+      try {
+        await finishAuth(store, url.searchParams);
+        return CALLBACK_PAGE(true, 'Nerv artık "Nerv Raporlar" klasörünü okuyabilir (yalnızca okuma). Bu sekmeyi kapatabilirsin.');
+      } catch (e) {
+        if (e instanceof DriveError) return CALLBACK_PAGE(false, e.message);
+        throw e;
+      }
+    }
+
     const auth = await checkPassword(store, config, req);
     if (auth.locked) return lockedError(auth.locked);
     if (!auth.ok) return json({ error: 'Şifre yanlış.' }, 401);
@@ -865,6 +914,28 @@ export async function handle(req, store) {
     if (path.startsWith('/api/projects/') && req.method === 'GET') {
       const p = (await loadProjects(store))[path.slice('/api/projects/'.length)];
       return p ? json(p) : json({ error: 'Proje bulunamadı.' }, 404);
+    }
+
+    // Google Drive (salt okunur proje raporlari)
+    if (path.startsWith('/api/drive')) {
+      try {
+        if (path === '/api/drive' && req.method === 'GET') return json(await driveStatus(store));
+        if (path === '/api/drive' && req.method === 'POST') { await saveDrive(store, await req.json().catch(() => ({}))); return json(await driveStatus(store)); }
+        if (path === '/api/drive' && req.method === 'DELETE') { await disconnectDrive(store); return json(await driveStatus(store)); }
+        if (path === '/api/drive/connect' && req.method === 'POST') return json({ url: await authUrl(store, `${url.origin}/api/drive/callback`, randomBytes(24).toString('base64url')) });
+        if (path === '/api/drive/check' && req.method === 'POST') {
+          const r = await syncDrive(store, summarizer(store, config), { force: true });
+          return json({ changed: r.changed.map((f) => ({ id: f.id, name: f.name, project: f.project, summary: f.summary })), skipped: r.skipped, busy: !!r.busy });
+        }
+        if (path === '/api/drive/reports' && req.method === 'GET') return json({ reports: (await store.get('drive:index')) || [], status: await driveStatus(store) });
+        if (path.startsWith('/api/drive/reports/') && req.method === 'GET') {
+          const f = await store.get(`drive:file:${path.slice('/api/drive/reports/'.length).replace(/[^\w-]/g, '')}`);
+          return f ? json(f) : json({ error: 'Rapor bulunamadı.' }, 404);
+        }
+      } catch (e) {
+        if (e instanceof DriveError) return json({ error: e.message }, 400);
+        throw e;
+      }
     }
 
     // Bir site panel icinde (iframe) acilabilir mi? X-Frame-Options ve CSP frame-ancestors'a bakar.

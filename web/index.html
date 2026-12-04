@@ -80,7 +80,7 @@
   <!-- Arastirma raporu -->
   <section id="view-report" class="view" hidden>
     <header>
-      <span class="brand">Araştırma</span>
+      <span class="brand" id="report-kind">Araştırma</span>
       <button id="close-report" class="ghost">Kapat</button>
     </header>
     <h2 id="report-title"></h2>
@@ -146,6 +146,19 @@
       <button id="set-pc-pair">Cihaz anahtarı oluştur</button>
       <button id="set-pc-unpair" hidden>Bilgisayar bağlantısını kaldır</button>
       <ol id="set-pc-log" class="note pclog"></ol>
+    </div>
+    <div class="col">
+      <span>Google Drive raporları (salt okunur)<small>Nerv, Drive'daki "Nerv Raporlar" klasörünü yalnızca okur; değişen raporun farkını çıkarır ve kısa özetler. Hiçbir dosyaya yazmaz, silmez, paylaşmaz. Kurulum adımları: nerv klasöründeki DRIVE-KURULUM.md. Bilgiler yalnızca Nerv sunucusunda saklanır, bu sayfaya geri gösterilmez. <b id="set-drive-info"></b></small></span>
+      <label>İstemci kimliği (Client ID)<input id="set-drive-id" type="text" autocomplete="off" spellcheck="false" placeholder="....apps.googleusercontent.com"></label>
+      <label>Gizli anahtar (Client secret)<input id="set-drive-secret" type="password" autocomplete="off" placeholder="Kayıtlıysa boş bırak"></label>
+      <label>Klasör adı<input id="set-drive-folder" type="text" autocomplete="off" placeholder="Nerv Raporlar"></label>
+      <details class="note"><summary>Yenileme anahtarını elle gir (gerekmez)</summary>
+        <label>Yenileme anahtarı (refresh token)<input id="set-drive-refresh" type="password" autocomplete="off" placeholder="1//0..."></label>
+      </details>
+      <button id="set-drive-save">Kaydet</button>
+      <button id="set-drive-connect" class="primary">Google ile bağlan</button>
+      <button id="set-drive-check" hidden>Şimdi kontrol et</button>
+      <button id="set-drive-off" hidden>Drive bağlantısını kaldır</button>
     </div>
     <p id="set-spend" class="note">Bu ayın harcaması yükleniyor...</p>
     <button id="set-reenroll">Sesimi yeniden tanıt</button>
