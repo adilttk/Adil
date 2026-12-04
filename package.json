@@ -1,0 +1,22 @@
+{
+  "name": "nerv",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Nerv: sadece sahibinin sesini dinleyen, cihazdan bagimsiz sesli asistan",
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "dev": "node scripts/dev-server.mjs",
+    "test": "node --test test/*.test.mjs",
+    "e2e": "npm run build && node test/e2e/run.mjs"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "^1.17.0",
+    "@netlify/blobs": "^11.1.12",
+    "@ricky0123/vad-web": "^0.0.31",
+    "onnxruntime-web": "^1.31.1"
+  },
+  "devDependencies": {
+    "esbuild": "^0.28.2"
+  }
+}

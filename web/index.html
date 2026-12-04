@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<meta name="robots" content="noindex, nofollow">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Nerv">
+<meta name="theme-color" content="#07090d">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="apple-touch-icon" href="/icon.svg">
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<title>Nerv</title>
+<link rel="stylesheet" href="/app.css">
+</head>
+<body>
+<main id="app">
+  <!-- Kurulum / giris -->
+  <section id="view-auth" class="view" hidden>
+    <h1>Nerv</h1>
+    <p id="auth-lead" class="lead"></p>
+    <form id="auth-form" autocomplete="off">
+      <label>Şifre
+        <input id="auth-pass" type="password" autocomplete="current-password" minlength="8" required>
+      </label>
+      <label id="auth-groq-wrap">Groq anahtarı
+        <input id="auth-groq" type="password" autocomplete="off" placeholder="gsk_...">
+        <small>Ücretsiz: console.groq.com adresinde hesap aç, API Keys bölümünden anahtar oluştur ve buraya yapıştır.</small>
+      </label>
+      <label id="auth-claude-wrap">Claude anahtarı (isteğe bağlı)
+        <input id="auth-claude" type="password" autocomplete="off" placeholder="Boş bırakabilirsin">
+        <small>Girersen cevapları Claude üretir ve kullandıkça ücretlidir. Boşsa ücretsiz model cevaplar.</small>
+      </label>
+      <button class="primary" type="submit" id="auth-submit">Devam</button>
+      <p id="auth-error" class="error" role="alert"></p>
+    </form>
+  </section>
+
+  <!-- Ses tanitma -->
+  <section id="view-enroll" class="view" hidden>
+    <h1>Sesini tanıt</h1>
+    <p class="lead">Nerv yalnızca senin sesini dinleyecek. Başlat'a dokun ve aşağıdaki metni kendi doğal sesinle, cümle aralarında kısa durarak oku. Ses izin bu telefonda kalır, hiçbir yere gönderilmez.</p>
+    <blockquote id="enroll-text">Merhaba Nerv, ben Adil. Bundan sonra sadece benim sesimi dinlemeni istiyorum. Bugün işlerimize birlikte bakacağız. Mağazadaki siparişleri, yeni ürünleri ve müşteri sorularını seninle konuşarak yöneteceğim. Yazmayı sevmiyorum, o yüzden her şeyi sana sesli anlatacağım. Bazen hızlı, bazen yavaş konuşurum. Sen beni her durumda tanımalısın.</blockquote>
+    <div class="bar"><div id="enroll-bar"></div></div>
+    <p id="enroll-status" class="status">Hazır olduğunda başlat.</p>
+    <button class="primary" id="enroll-start">Başlat</button>
+  </section>
+
+  <!-- Ana ekran -->
+  <section id="view-main" class="view" hidden>
+    <header>
+      <span class="brand">Nerv</span>
+      <button id="open-settings" class="ghost" aria-label="Ayarlar">Ayarlar</button>
+    </header>
+    <button id="orb" class="orb" data-state="off" aria-label="Dinlemeyi başlat veya durdur"><span></span></button>
+    <p id="status" class="status">Başlatmak için dokun</p>
+    <p id="score" class="score"></p>
+    <ol id="log" class="log" aria-live="polite"></ol>
+  </section>
+
+  <!-- Ayarlar -->
+  <section id="view-settings" class="view" hidden>
+    <header>
+      <span class="brand">Ayarlar</span>
+      <button id="close-settings" class="ghost">Kapat</button>
+    </header>
+    <label class="row">
+      <span>Sürekli kayıt<small>Nerv demesen de söylediklerin yazıya çevrilip hafızaya alınır. Kapalıyken yalnızca Nerv'e seslendiğin cümleler işlenir.</small></span>
+      <input type="checkbox" id="set-journal">
+    </label>
+    <label class="col">
+      <span>Ses eşiği: <b id="set-threshold-val"></b><small>Yüksek değer başkalarını daha sıkı eler ama seni de kaçırabilir. Son ölçülen benzerlik: <b id="set-last-score">yok</b></small></span>
+      <input type="range" id="set-threshold" min="0.55" max="0.95" step="0.01">
+    </label>
+    <button id="set-reenroll">Sesimi yeniden tanıt</button>
+    <button id="set-clear">Hafızayı sil</button>
+    <button id="set-logout">Bu cihazdan çık</button>
+    <p class="note">Sınır: iPhone, ekran kapalıyken ya da sayfa arka plandayken mikrofonu keser. Sürekli dinleme için bu sayfa açık ve ekran açık kalmalı. Ekran kilitliyken "Hey Siri, Nerv" kısayolunu kullan.</p>
+  </section>
+</main>
+<script src="/app.js" type="module"></script>
+</body>
+</html>

@@ -1,0 +1,434 @@
+// Nerv'in kulagi ve agzi. Tarayicida calisir.
+// Akis: mikrofon -> konusma algilama (Silero VAD) -> ses izi (sadece Adil mi?) ->
+//       Adil ise buluta gonder -> cevabi sesli oku.
+// Baskasinin sesi bu cihazdan hic cikmaz, bellekte silinir.
+import { MicVAD } from '@ricky0123/vad-web';
+
+// onnxruntime tek kopya olsun diye VAD kutuphanesinin kullandigi ornek alinir
+let ort = null;
+import { embed, cosine, meanProfile, SAMPLE_RATE } from './speaker.js';
+import { encodeWav } from './wav.js';
+
+const $ = (id) => document.getElementById(id);
+const store = {
+  get: (k) => { try { return localStorage.getItem(`nerv.${k}`); } catch { return null; } },
+  set: (k, v) => { try { localStorage.setItem(`nerv.${k}`, v); } catch { /* gizli sekme */ } },
+  del: (k) => { try { localStorage.removeItem(`nerv.${k}`); } catch { /* yok */ } },
+};
+
+const ENROLL_SECONDS = 20; // tanitma icin gereken toplam konusma
+const MIN_VERIFY_SECONDS = 0.7; // bundan kisa parcalar guvenilir taninamaz
+const FOLLOW_UP_MS = 30000; // cevaptan sonra "Nerv" demeden devam etme suresi
+const DEFAULT_THRESHOLD = 0.75;
+
+const state = {
+  password: store.get('pass') || '',
+  profile: loadProfile(),
+  threshold: Number(store.get('threshold')) || DEFAULT_THRESHOLD,
+  journal: store.get('journal') !== '0',
+  vad: null,
+  speakerSession: null,
+  running: false,
+  mode: 'idle', // idle | enroll | listen
+  speaking: false,
+  speakingEndedAt: 0,
+  activeUntil: 0,
+  queue: Promise.resolve(),
+  enroll: { embeds: [], seconds: 0 },
+  wakeLock: null,
+};
+
+function loadProfile() {
+  const raw = store.get('profile');
+  if (!raw) return null;
+  try { return Float32Array.from(JSON.parse(raw)); } catch { return null; }
+}
+
+// ---- Ekranlar ------------------------------------------------------------
+
+function show(view) {
+  for (const v of ['auth', 'enroll', 'main', 'settings']) $(`view-${v}`).hidden = v !== view;
+}
+
+function setOrb(s, text) {
+  $('orb').dataset.state = s;
+  if (text !== undefined) $('status').textContent = text;
+}
+
+function log(kind, text) {
+  const li = document.createElement('li');
+  li.className = kind;
+  li.textContent = text;
+  const list = $('log');
+  list.prepend(li);
+  while (list.children.length > 30) list.lastChild.remove();
+}
+
+// ---- Bulut beyni ---------------------------------------------------------
+
+async function api(path, options = {}) {
+  const res = await fetch(path, {
+    ...options,
+    headers: { ...(options.headers || {}), authorization: `Bearer ${state.password}` },
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    const err = new Error(data.error || `Hata ${res.status}`);
+    err.status = res.status;
+    throw err;
+  }
+  return data;
+}
+
+// ---- Giris ve kurulum ----------------------------------------------------
+
+async function boot() {
+  let status;
+  try {
+    status = await api('/api/status');
+  } catch {
+    show('auth');
+    $('auth-lead').textContent = 'Beyne ulaşılamadı. İnternet bağlantını kontrol edip sayfayı yenile.';
+    $('auth-form').hidden = true;
+    return;
+  }
+  if (!status.configured) return showAuth('setup');
+  if (!status.authorized) return showAuth('login');
+  afterAuth();
+}
+
+function showAuth(kind) {
+  show('auth');
+  $('auth-form').dataset.kind = kind;
+  const setup = kind === 'setup';
+  $('auth-lead').textContent = setup
+    ? 'İlk kurulum. Bir şifre belirle, bundan sonra Nerv yalnızca bu şifreyle açılır.'
+    : 'Devam etmek için şifreni gir.';
+  $('auth-groq-wrap').hidden = !setup;
+  $('auth-claude-wrap').hidden = !setup;
+  $('auth-submit').textContent = setup ? 'Kur' : 'Giriş';
+  $('auth-pass').autocomplete = setup ? 'new-password' : 'current-password';
+}
+
+$('auth-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const kind = e.currentTarget.dataset.kind;
+  const btn = $('auth-submit');
+  $('auth-error').textContent = '';
+  btn.disabled = true;
+  state.password = $('auth-pass').value;
+  try {
+    if (kind === 'setup') {
+      await api('/api/setup', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ password: state.password, groqKey: $('auth-groq').value, anthropicKey: $('auth-claude').value }),
+      });
+    } else {
+      const s = await api('/api/status');
+      if (!s.authorized) throw new Error('Şifre yanlış.');
+    }
+    store.set('pass', state.password);
+    $('auth-pass').value = $('auth-groq').value = $('auth-claude').value = '';
+    afterAuth();
+  } catch (err) {
+    $('auth-error').textContent = err.message;
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+function afterAuth() {
+  if (!state.profile) return show('enroll');
+  show('main');
+}
+
+// ---- Ses motoru ----------------------------------------------------------
+
+async function ensureEngine() {
+  if (state.vad) return;
+  state.vad = await MicVAD.new({
+    model: 'v5',
+    baseAssetPath: '/vad/',
+    onnxWASMBasePath: '/ort/',
+    startOnLoad: false,
+    positiveSpeechThreshold: 0.5,
+    negativeSpeechThreshold: 0.35,
+    redemptionMs: 900,
+    preSpeechPadMs: 300,
+    minSpeechMs: 300,
+    ortConfig: (o) => { ort = o; o.env.wasm.numThreads = 1; },
+    getStream: () => navigator.mediaDevices.getUserMedia({
+      audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+    }),
+    onSpeechStart: () => {
+      if (state.mode === 'listen' && !state.speaking) setOrb('hearing', 'Dinliyorum');
+    },
+    onVADMisfire: () => {
+      if (state.mode === 'listen' && !state.speaking) setOrb('listening', listeningText());
+    },
+    onSpeechEnd: (audio) => {
+      // Sirayla isle: parcalar birbirine karismasin
+      const copy = new Float32Array(audio);
+      state.queue = state.queue.then(() => onSegment(copy)).catch((e) => console.error(e));
+    },
+  });
+  state.speakerSession = await ort.InferenceSession.create('/speaker.onnx');
+}
+
+async function onSegment(audio) {
+  const seconds = audio.length / SAMPLE_RATE;
+  if (state.mode === 'enroll') return onEnrollSegment(audio, seconds);
+  if (state.mode !== 'listen') return;
+  // Nerv konusurken ve hemen sonrasinda duyulanlar kendi sesi olabilir
+  if (state.speaking || Date.now() - state.speakingEndedAt < 500) return;
+  if (seconds < MIN_VERIFY_SECONDS) return setOrb('listening', listeningText());
+
+  const e = await embed(ort, state.speakerSession, audio);
+  const score = cosine(e, state.profile);
+  $('score').textContent = `benzerlik ${score.toFixed(2)} / eşik ${state.threshold.toFixed(2)}`;
+  $('set-last-score').textContent = score.toFixed(2);
+  window.__nervLast = { score, seconds };
+
+  if (score < state.threshold) {
+    // Baskasinin sesi: hicbir yere gonderilmez, burada atilir.
+    setOrb('other', 'Senin sesin değil, atlandı');
+    setTimeout(() => { if (state.mode === 'listen' && !state.speaking && $('orb').dataset.state === 'other') setOrb('listening', listeningText()); }, 1200);
+    return;
+  }
+
+  setOrb('mine', 'Seni duydum');
+  const active = Date.now() < state.activeUntil;
+  let result;
+  try {
+    result = await api(`/api/hear?active=${active ? 1 : 0}&journal=${state.journal ? 1 : 0}`, {
+      method: 'POST',
+      headers: { 'content-type': 'audio/wav' },
+      body: encodeWav(audio, SAMPLE_RATE),
+    });
+  } catch (err) {
+    log('err', err.message);
+    if (err.status === 401) { stop(); store.del('pass'); showAuth('login'); return; }
+    return setOrb('listening', listeningText());
+  }
+  if (!result.text) return setOrb('listening', listeningText());
+  if (!result.addressed) {
+    if (state.journal) log('note', result.text);
+    return setOrb('listening', listeningText());
+  }
+  log('me', result.text);
+  if (result.reply) {
+    log('nerv', result.reply);
+    await speak(result.reply);
+    state.activeUntil = Date.now() + FOLLOW_UP_MS;
+  }
+  setOrb('listening', listeningText());
+}
+
+function listeningText() {
+  return Date.now() < state.activeUntil ? 'Dinliyorum, devam et' : 'Dinliyorum. "Nerv" diye seslen';
+}
+
+// ---- Ses tanitma ---------------------------------------------------------
+
+async function onEnrollSegment(audio, seconds) {
+  if (seconds < 1.2) return;
+  const e = await embed(ort, state.speakerSession, audio);
+  state.enroll.embeds.push(e);
+  state.enroll.seconds += seconds;
+  const pct = Math.min(100, (state.enroll.seconds / ENROLL_SECONDS) * 100);
+  $('enroll-bar').style.width = `${pct}%`;
+  $('enroll-status').textContent = `Güzel, devam et. ${Math.round(pct)}%`;
+  if (state.enroll.seconds >= ENROLL_SECONDS && state.enroll.embeds.length >= 3) finishEnroll();
+}
+
+function finishEnroll() {
+  const embeds = state.enroll.embeds;
+  state.profile = meanProfile(embeds);
+  // Esigi kisiye gore ayarla: her parcayi, kendisi haric profille karsilastir
+  let min = 1;
+  for (let i = 0; i < embeds.length; i++) {
+    const rest = meanProfile(embeds.filter((_, j) => j !== i));
+    min = Math.min(min, cosine(embeds[i], rest));
+  }
+  state.threshold = Math.max(0.68, Math.min(0.85, min - 0.06));
+  store.set('profile', JSON.stringify(Array.from(state.profile)));
+  store.set('threshold', String(state.threshold));
+  state.mode = 'idle';
+  state.vad.pause();
+  state.running = false;
+  $('enroll-start').disabled = false;
+  show('main');
+  setOrb('off', 'Sesin kaydedildi. Başlatmak için dokun');
+}
+
+$('enroll-start').addEventListener('click', async () => {
+  const btn = $('enroll-start');
+  btn.disabled = true;
+  $('enroll-status').textContent = 'Hazırlanıyor...';
+  try {
+    await ensureEngine();
+    state.enroll = { embeds: [], seconds: 0 };
+    $('enroll-bar').style.width = '0%';
+    state.mode = 'enroll';
+    await state.vad.start();
+    state.running = true;
+    $('enroll-status').textContent = 'Dinliyorum, metni oku.';
+  } catch (err) {
+    btn.disabled = false;
+    $('enroll-status').textContent = micError(err);
+  }
+});
+
+function micError(err) {
+  if (err && (err.name === 'NotAllowedError' || err.name === 'SecurityError')) return 'Mikrofon izni verilmedi. Safari ayarlarından bu site için mikrofona izin ver.';
+  if (err && err.name === 'NotFoundError') return 'Mikrofon bulunamadı.';
+  return `Başlatılamadı: ${err?.message || err}`;
+}
+
+// ---- Dinleme -------------------------------------------------------------
+
+async function start() {
+  setOrb('loading', 'Hazırlanıyor...');
+  unlockSpeech();
+  try {
+    await ensureEngine();
+    state.mode = 'listen';
+    await state.vad.start();
+    state.running = true;
+    await keepAwake();
+    setOrb('listening', listeningText());
+  } catch (err) {
+    state.mode = 'idle';
+    setOrb('off', micError(err));
+  }
+}
+
+function stop() {
+  state.mode = 'idle';
+  state.running = false;
+  state.activeUntil = 0;
+  state.vad?.pause();
+  speechSynthesis?.cancel();
+  state.wakeLock?.release?.().catch(() => {});
+  state.wakeLock = null;
+  setOrb('off', 'Durduruldu. Başlatmak için dokun');
+}
+
+$('orb').addEventListener('click', () => (state.running && state.mode === 'listen' ? stop() : start()));
+
+async function keepAwake() {
+  try {
+    if ('wakeLock' in navigator) state.wakeLock = await navigator.wakeLock.request('screen');
+  } catch { /* desteklenmiyorsa ekran kendi kapanir */ }
+}
+
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible' && state.running && state.mode === 'listen') {
+    keepAwake();
+    // iOS arka planda mikrofonu keser; geri gelince yeniden baslat
+    state.vad?.start().catch(() => {});
+  }
+});
+
+// ---- Konusma (agiz) ------------------------------------------------------
+
+let voice = null;
+function pickVoice() {
+  const voices = speechSynthesis.getVoices().filter((v) => v.lang && v.lang.toLowerCase().startsWith('tr'));
+  voice = voices.find((v) => /premium|enhanced|gelişmiş/i.test(v.name)) || voices[0] || null;
+}
+if ('speechSynthesis' in window) {
+  pickVoice();
+  speechSynthesis.addEventListener?.('voiceschanged', pickVoice);
+}
+
+/** iOS, ilk konusmayi dokunma aninda ister; sessiz bir cumleyle kilidi acar. */
+function unlockSpeech() {
+  if (!('speechSynthesis' in window)) return;
+  const u = new SpeechSynthesisUtterance(' ');
+  u.volume = 0;
+  speechSynthesis.speak(u);
+}
+
+function speak(text) {
+  if (!('speechSynthesis' in window)) return Promise.resolve();
+  // Uzun metinler iOS'ta yarida kesilebildigi icin cumle cumle okunur
+  const parts = text.match(/[^.!?…]+[.!?…]*\s*/g) || [text];
+  state.speaking = true;
+  setOrb('speaking', 'Konuşuyorum');
+  return new Promise((resolve) => {
+    let i = 0;
+    const done = () => {
+      state.speaking = false;
+      state.speakingEndedAt = Date.now();
+      resolve();
+    };
+    const next = () => {
+      if (i >= parts.length || state.mode !== 'listen') return done();
+      const u = new SpeechSynthesisUtterance(parts[i++].trim());
+      u.lang = 'tr-TR';
+      if (voice) u.voice = voice;
+      u.rate = 1.05;
+      // Bazi tarayicilar bitis olayini hic gondermez; takilip kalmamak icin sure siniri
+      let finished = false;
+      const guard = setTimeout(() => step(next), 4000 + u.text.length * 120);
+      const step = (fn) => { if (finished) return; finished = true; clearTimeout(guard); fn(); };
+      u.onend = () => step(next);
+      u.onerror = () => step(done);
+      speechSynthesis.speak(u);
+    };
+    next();
+  });
+}
+
+// ---- Ayarlar -------------------------------------------------------------
+
+$('open-settings').addEventListener('click', () => {
+  $('set-journal').checked = state.journal;
+  $('set-threshold').value = String(state.threshold);
+  $('set-threshold-val').textContent = state.threshold.toFixed(2);
+  show('settings');
+});
+$('close-settings').addEventListener('click', () => show('main'));
+$('set-journal').addEventListener('change', (e) => {
+  state.journal = e.target.checked;
+  store.set('journal', state.journal ? '1' : '0');
+});
+$('set-threshold').addEventListener('input', (e) => {
+  state.threshold = Number(e.target.value);
+  $('set-threshold-val').textContent = state.threshold.toFixed(2);
+  store.set('threshold', String(state.threshold));
+});
+$('set-reenroll').addEventListener('click', () => {
+  if (state.running) stop();
+  $('enroll-bar').style.width = '0%';
+  $('enroll-status').textContent = 'Hazır olduğunda başlat.';
+  show('enroll');
+});
+$('set-clear').addEventListener('click', async (e) => {
+  const btn = e.currentTarget;
+  if (btn.dataset.armed !== '1') {
+    btn.dataset.armed = '1';
+    btn.textContent = 'Emin misin? Silmek için tekrar dokun';
+    setTimeout(() => { btn.dataset.armed = ''; btn.textContent = 'Hafızayı sil'; }, 4000);
+    return;
+  }
+  btn.dataset.armed = '';
+  try {
+    await api('/api/memory', { method: 'DELETE' });
+    $('log').replaceChildren();
+    btn.textContent = 'Hafıza silindi';
+  } catch (err) {
+    btn.textContent = err.message;
+  }
+  setTimeout(() => { btn.textContent = 'Hafızayı sil'; }, 2500);
+});
+$('set-logout').addEventListener('click', () => {
+  if (state.running) stop();
+  store.del('pass');
+  state.password = '';
+  showAuth('login');
+});
+
+boot();

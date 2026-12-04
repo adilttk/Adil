@@ -1,0 +1,37 @@
+// Yerel gelistirme sunucusu: dist/ dosyalarini ve beyni ayni adresten sunar.
+// Hafiza .dev-store/ klasorunde dosya olarak tutulur.
+import { createServer } from 'node:http';
+import { readFile, writeFile, mkdir } from 'node:fs/promises';
+import { extname, join, normalize } from 'node:path';
+import { handle } from '../brain/core.mjs';
+
+const PORT = Number(process.env.PORT || 8788);
+const DIR = process.env.NERV_STORE_DIR || '.dev-store';
+const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.mjs': 'text/javascript', '.css': 'text/css', '.wasm': 'application/wasm', '.onnx': 'application/octet-stream', '.svg': 'image/svg+xml', '.webmanifest': 'application/manifest+json' };
+
+await mkdir(DIR, { recursive: true });
+const store = {
+  get: async (k) => { try { return JSON.parse(await readFile(join(DIR, `${k}.json`), 'utf8')); } catch { return null; } },
+  set: async (k, v) => { await writeFile(join(DIR, `${k}.json`), JSON.stringify(v)); },
+};
+
+createServer(async (req, res) => {
+  const url = new URL(req.url, `http://localhost:${PORT}`);
+  if (url.pathname.startsWith('/api/')) {
+    const chunks = [];
+    for await (const c of req) chunks.push(c);
+    const body = Buffer.concat(chunks);
+    const request = new Request(url, { method: req.method, headers: req.headers, body: ['GET', 'HEAD'].includes(req.method) ? undefined : body });
+    const response = await handle(request, store);
+    res.writeHead(response.status, Object.fromEntries(response.headers));
+    return res.end(Buffer.from(await response.arrayBuffer()));
+  }
+  const path = normalize(url.pathname === '/' ? '/index.html' : url.pathname).replace(/^(\.\.[/\\])+/, '');
+  try {
+    const data = await readFile(join('dist', path));
+    res.writeHead(200, { 'content-type': TYPES[extname(path)] || 'application/octet-stream' });
+    res.end(data);
+  } catch {
+    res.writeHead(404).end('yok');
+  }
+}).listen(PORT, () => console.log(`Nerv yerel: http://localhost:${PORT}`));
