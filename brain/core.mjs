@@ -26,9 +26,39 @@ Kurallar:
 - Cevapların sesli okunacak. Kısa, doğal, konuşma diliyle Türkçe yaz. Liste, madde işareti, başlık, emoji, yıldız ve kod kullanma.
 - Çoğu cevap bir iki cümle olsun. Adil ayrıntı isterse uzat.
 - Ona "Adil" diye hitap et, her cümlede değil, yeri geldikçe.
-- Bilmediğin ya da yapamadığın şeyi açıkça söyle, uydurma. Şu an internete bakamıyor ve bilgisayarını kontrol edemiyorsun; sorulursa bunu söyle.
+- Bilmediğin ya da yapamadığın şeyi açıkça söyle, uydurma. İnternetteki bilgiyi kendin okuyamazsın ama Adil'in ekranlarında site açabilirsin.
 - Konuşma yazıya çevrilirken hata olabilir. Anlam açıksa düzeltip devam et, belirsizse kısaca sor.
+- Site açma: Adil bir site, sayfa ya da arama açmanı isterse cevabının sonuna her pencere için bir komut ekle:
+  [[AC adres=<tam https adresi> ekran=<numara> yer=<tam|sol|sag|ust|alt|sol-ust|sag-ust|sol-alt|sag-alt>]]
+  Pencereleri kapatmak için: [[KAPAT ekran=<numara ya da hepsi>]]
+  Ekranlar soldan sağa 1, 2, 3 diye numaralıdır. Ekran söylenmezse 1 kullan, yer söylenmezse tam. "Ekranı ikiye böl" derse aynı ekrana sol ve sag pencereleri aç.
+  Arama istenirse arama adresini kur, örneğin https://www.google.com/search?q=... ya da https://www.youtube.com/results?search_query=... (boşluk yerine +).
+  Komutlar sesli okunmaz; sesli kısımda yalnızca ne yaptığını kısaca söyle, adresi okuma.
 - "Son duyduklarım" bölümü Adil'in sana seslenmeden söyledikleridir. Bunları yalnızca bağlam olarak kullan, kendiliğinden yorumlama.`;
+
+const ACTION_RE = /\[\[\s*(AC|AÇ|KAPAT)\b([^\]]*)\]\]/giu;
+const PLACES = new Set(['tam', 'sol', 'sag', 'ust', 'alt', 'sol-ust', 'sag-ust', 'sol-alt', 'sag-alt']);
+
+/** Cevaptaki [[AC ...]] / [[KAPAT ...]] komutlarini ayirir. */
+export function extractActions(reply) {
+  const actions = [];
+  const text = String(reply || '').replace(ACTION_RE, (_, verb, args) => {
+    const get = (k) => (args.match(new RegExp(`${k}\\s*=\\s*"?([^"\\s\\]]+)`, 'iu')) || [])[1];
+    if (/kapat/i.test(verb)) {
+      const e = (get('ekran') || 'hepsi').toLowerCase();
+      actions.push({ type: 'close', screen: /^\d+$/.test(e) ? Number(e) : 'all' });
+      return '';
+    }
+    let url = get('adres') || get('url') || '';
+    if (url && !/^https?:\/\//i.test(url)) url = `https://${url}`;
+    try { url = new URL(url).href; } catch { return ''; }
+    if (!/^https?:/i.test(url)) return '';
+    const place = (get('yer') || 'tam').toLowerCase().replace(/ğ/g, 'g').replace(/ü/g, 'u');
+    actions.push({ type: 'open', url, screen: Math.max(1, Number(get('ekran')) || 1), place: PLACES.has(place) ? place : 'tam' });
+    return '';
+  });
+  return { text: text.replace(/\s+/g, ' ').trim(), actions };
+}
 
 export function containsWake(text) {
   return WAKE_RE.test(text || '');
@@ -56,6 +86,32 @@ function passwordOk(config, password) {
   const a = Buffer.from(hashPassword(password, config.salt), 'hex');
   const b = Buffer.from(config.passHash, 'hex');
   return a.length === b.length && timingSafeEqual(a, b);
+}
+
+const MAX_FAILS = 8; // art arda bu kadar yanlis sifreden sonra
+const LOCK_MS = 15 * 60 * 1000; // 15 dakika kimse giremez
+
+/** Sifreyi kontrol eder; art arda yanlis denemelerde kapiyi bir sureligine kilitler. */
+async function checkPassword(store, config, req) {
+  const pass = bearer(req);
+  if (!config || !pass) return { ok: false, locked: 0 };
+  const lock = (await store.get('lock')) || { fails: 0, until: 0 };
+  if (lock.until > Date.now()) return { ok: false, locked: Math.ceil((lock.until - Date.now()) / 60000) };
+  if (passwordOk(config, pass)) {
+    if (lock.fails || lock.until) await store.set('lock', { fails: 0, until: 0 });
+    return { ok: true, locked: 0 };
+  }
+  const fails = (lock.fails || 0) + 1;
+  if (fails >= MAX_FAILS) {
+    await store.set('lock', { fails: 0, until: Date.now() + LOCK_MS });
+    return { ok: false, locked: Math.ceil(LOCK_MS / 60000) };
+  }
+  await store.set('lock', { fails, until: 0 });
+  return { ok: false, locked: 0 };
+}
+
+function lockedError(minutes) {
+  return json({ error: `Çok fazla yanlış şifre denendi. ${minutes} dakika sonra tekrar dene.`, locked: minutes }, 429);
 }
 
 function bearer(req) {
@@ -165,18 +221,21 @@ function stamp() {
 }
 
 /** Adil'in Nerv'e soyledigi bir cumleye cevap uretir ve hafizaya yazar. */
-async function converse(store, config, text, memory) {
+async function converse(store, config, text, memory, screens = 1) {
   const { history, journal } = memory;
-  let system = `${SYSTEM_PROMPT}\n\nŞu an: ${nowTR()} (Türkiye saati).`;
+  let system = `${SYSTEM_PROMPT}\n\nŞu an: ${nowTR()} (Türkiye saati).\nAdil'in şu an kullandığı ekran sayısı: ${screens}.`;
   const recent = journal.slice(-JOURNAL_CONTEXT);
   if (recent.length) system += `\n\nSon duyduklarım:\n${recent.map((j) => `[${j.t}] ${j.text}`).join('\n')}`;
   const messages = [...history.map((m) => ({ role: m.role, content: m.content })), { role: 'user', content: text }];
-  const reply = config.anthropicKey
+  const raw = config.anthropicKey
     ? await replyWithClaude(config, system, messages)
     : await replyWithGroq(config, system, messages);
-  const next = [...history, { role: 'user', content: text, t: stamp() }, { role: 'assistant', content: reply, t: stamp() }];
+  const { text: reply, actions } = extractActions(raw);
+  // Hafizada ne acildigi kalsin ki "onu kapat" gibi sorular anlasilsin
+  const note = actions.map((a) => (a.type === 'open' ? `[[AC adres=${a.url} ekran=${a.screen} yer=${a.place}]]` : `[[KAPAT ekran=${a.screen === 'all' ? 'hepsi' : a.screen}]]`)).join(' ');
+  const next = [...history, { role: 'user', content: text, t: stamp() }, { role: 'assistant', content: note ? `${reply} ${note}` : reply, t: stamp() }];
   await store.set('history', next.slice(-HISTORY_TURNS));
-  return reply;
+  return { reply, actions };
 }
 
 // ---- Uc noktalar ---------------------------------------------------------
@@ -192,12 +251,17 @@ export async function handle(req, store) {
     const config = await store.get('config');
 
     if (path === '/api/status' && req.method === 'GET') {
-      return json({ configured: !!config, authorized: passwordOk(config, bearer(req)), brain: config?.anthropicKey ? 'claude' : 'groq' });
+      const auth = await checkPassword(store, config, req);
+      return json({ configured: !!config, authorized: auth.ok, ...(auth.locked ? { locked: auth.locked } : {}), brain: config?.anthropicKey ? 'claude' : 'groq' });
     }
 
     if (path === '/api/setup' && req.method === 'POST') {
       // Ilk kurulum serbesttir; sonraki degisiklikler mevcut sifreyi ister.
-      if (config && !passwordOk(config, bearer(req))) return json({ error: 'Şifre yanlış.' }, 401);
+      if (config) {
+        const auth = await checkPassword(store, config, req);
+        if (auth.locked) return lockedError(auth.locked);
+        if (!auth.ok) return json({ error: 'Şifre yanlış.' }, 401);
+      }
       const body = await req.json().catch(() => ({}));
       const password = String(body.password || '');
       const groqKey = String(body.groqKey || config?.groqKey || '').trim();
@@ -221,7 +285,9 @@ export async function handle(req, store) {
     }
 
     if (!config) return json({ error: 'Kurulum yapılmamış.' }, 409);
-    if (!passwordOk(config, bearer(req))) return json({ error: 'Şifre yanlış.' }, 401);
+    const auth = await checkPassword(store, config, req);
+    if (auth.locked) return lockedError(auth.locked);
+    if (!auth.ok) return json({ error: 'Şifre yanlış.' }, 401);
 
     // Ses parcasi: yaziya cevir, gunluge yaz, Nerv'e seslenildiyse cevap ver.
     if (path === '/api/hear' && req.method === 'POST') {
@@ -229,18 +295,20 @@ export async function handle(req, store) {
       if (wav.length < 2000) return json({ text: '', addressed: false });
       if (wav.length > 4_000_000) return json({ error: 'Ses parçası çok uzun.' }, 413);
       const active = url.searchParams.get('active') === '1';
+      const screens = Math.min(9, Math.max(1, Number(url.searchParams.get('screens')) || 1));
       const keep = url.searchParams.get('journal') !== '0';
       const text = await transcribe(config, wav);
       if (isHallucination(text)) return json({ text: '', addressed: false });
       const addressed = active || containsWake(text);
       const memory = await loadMemory(store);
       let reply = null;
+      let actions = [];
       if (addressed) {
-        reply = await converse(store, config, text, memory);
+        ({ reply, actions } = await converse(store, config, text, memory, screens));
       } else if (keep) {
         await store.set('journal', [...memory.journal, { t: stamp(), text }].slice(-JOURNAL_LINES));
       }
-      return json({ text, addressed, reply });
+      return json({ text, addressed, reply, actions });
     }
 
     // Yazi ile konusma: Siri kisayolu ve ileride baska cihazlar icin.
@@ -248,8 +316,9 @@ export async function handle(req, store) {
       const body = await req.json().catch(() => ({}));
       const text = String(body.text || '').trim();
       if (!text) return json({ error: 'Metin boş.' }, 400);
-      const reply = await converse(store, config, text, await loadMemory(store));
-      return json({ text, reply });
+      const screens = Math.min(9, Math.max(1, Number(body.screens) || 1));
+      const { reply, actions } = await converse(store, config, text, await loadMemory(store), screens);
+      return json({ text, reply, actions });
     }
 
     if (path === '/api/memory' && req.method === 'GET') return json(await loadMemory(store));

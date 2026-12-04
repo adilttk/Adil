@@ -6,7 +6,7 @@ import { MicVAD } from '@ricky0123/vad-web';
 
 // onnxruntime tek kopya olsun diye VAD kutuphanesinin kullandigi ornek alinir
 let ort = null;
-import { embed, cosine, meanProfile, SAMPLE_RATE } from './speaker.js';
+import { embed, cosine, meanProfile, l2norm, SAMPLE_RATE } from './speaker.js';
 import { encodeWav } from './wav.js';
 
 const $ = (id) => document.getElementById(id);
@@ -19,7 +19,15 @@ const store = {
 const ENROLL_SECONDS = 20; // tanitma icin gereken toplam konusma
 const MIN_VERIFY_SECONDS = 0.7; // bundan kisa parcalar guvenilir taninamaz
 const FOLLOW_UP_MS = 30000; // cevaptan sonra "Nerv" demeden devam etme suresi
-const DEFAULT_THRESHOLD = 0.75;
+const DEFAULT_THRESHOLD = 0.7;
+const MAX_AUTO_THRESHOLD = 0.75; // otomatik ayarlanan esik bundan yuksek olmasin (kisa komutlar tanitmadan zayif cikar)
+
+// Eski surumun cok siki esigini bir kez yumusat
+if (store.get('thrVer') !== '2') {
+  const t = Number(store.get('threshold'));
+  if (t > MAX_AUTO_THRESHOLD) store.set('threshold', String(MAX_AUTO_THRESHOLD));
+  store.set('thrVer', '2');
+}
 
 const state = {
   password: store.get('pass') || '',
@@ -36,6 +44,9 @@ const state = {
   queue: Promise.resolve(),
   enroll: { embeds: [], seconds: 0 },
   wakeLock: null,
+  lastRejected: null, // { e, audio, score } "Bu bendim" icin
+  screens: null, // pencere yerlesimi icin ekran bilgisi
+  windows: [], // Nerv'in actigi pencereler { win, screen }
 };
 
 function loadProfile() {
@@ -126,7 +137,7 @@ $('auth-form').addEventListener('submit', async (e) => {
       });
     } else {
       const s = await api('/api/status');
-      if (!s.authorized) throw new Error('Şifre yanlış.');
+      if (!s.authorized) throw new Error(s.locked ? `Çok fazla yanlış şifre denendi. ${s.locked} dakika sonra tekrar dene.` : 'Şifre yanlış.');
     }
     store.set('pass', state.password);
     $('auth-pass').value = $('auth-groq').value = $('auth-claude').value = '';
@@ -191,17 +202,30 @@ async function onSegment(audio) {
   window.__nervLast = { score, seconds };
 
   if (score < state.threshold) {
-    // Baskasinin sesi: hicbir yere gonderilmez, burada atilir.
+    // Baskasinin sesi: hicbir yere gonderilmez. Yalnizca "Bu bendim" denirse diye son parca bellekte tutulur.
+    state.lastRejected = { e, audio, score };
+    $('its-me').hidden = false;
     setOrb('other', 'Senin sesin değil, atlandı');
     setTimeout(() => { if (state.mode === 'listen' && !state.speaking && $('orb').dataset.state === 'other') setOrb('listening', listeningText()); }, 1200);
     return;
   }
+  state.lastRejected = null;
+  $('its-me').hidden = true;
+  // Kabul edilen her parcayla profil biraz daha sana benzesin
+  if (score < 0.9) {
+    state.profile = l2norm(state.profile.map((v, i) => v * 0.95 + e[i] * 0.05));
+    store.set('profile', JSON.stringify(Array.from(state.profile)));
+  }
+  await sendToBrain(audio);
+}
 
+/** Adil'in sesi oldugu kesinlesen parcayi buluta gonderir, cevabi okur. */
+async function sendToBrain(audio) {
   setOrb('mine', 'Seni duydum');
   const active = Date.now() < state.activeUntil;
   let result;
   try {
-    result = await api(`/api/hear?active=${active ? 1 : 0}&journal=${state.journal ? 1 : 0}`, {
+    result = await api(`/api/hear?active=${active ? 1 : 0}&journal=${state.journal ? 1 : 0}&screens=${screenList().length}`, {
       method: 'POST',
       headers: { 'content-type': 'audio/wav' },
       body: encodeWav(audio, SAMPLE_RATE),
@@ -217,6 +241,7 @@ async function onSegment(audio) {
     return setOrb('listening', listeningText());
   }
   log('me', result.text);
+  if (result.actions?.length) runActions(result.actions);
   if (result.reply) {
     log('nerv', result.reply);
     await speak(result.reply);
@@ -224,6 +249,20 @@ async function onSegment(audio) {
   }
   setOrb('listening', listeningText());
 }
+
+$('its-me').addEventListener('click', async () => {
+  const r = state.lastRejected;
+  $('its-me').hidden = true;
+  if (!r) return;
+  state.lastRejected = null;
+  // Esigi bu parcayi kabul edecek kadar indir (cok da gevsetme) ve profile ekle
+  state.threshold = Math.max(0.5, Math.min(state.threshold, r.score - 0.03));
+  store.set('threshold', String(state.threshold));
+  state.profile = l2norm(state.profile.map((v, i) => v * 0.8 + r.e[i] * 0.2));
+  store.set('profile', JSON.stringify(Array.from(state.profile)));
+  $('score').textContent = `öğrendim, yeni eşik ${state.threshold.toFixed(2)}`;
+  state.queue = state.queue.then(() => sendToBrain(r.audio)).catch((err) => console.error(err));
+});
 
 function listeningText() {
   return Date.now() < state.activeUntil ? 'Dinliyorum, devam et' : 'Dinliyorum. "Nerv" diye seslen';
@@ -234,7 +273,7 @@ function listeningText() {
 async function onEnrollSegment(audio, seconds) {
   if (seconds < 1.2) return;
   // Uzun parcalari 5 saniyelik dilimlere bol: duraksamadan okuyan biri de yeterli ornek versin
-  const CHUNK = 5 * SAMPLE_RATE;
+  const CHUNK = 3 * SAMPLE_RATE; // komutlarin uzunluguna yakin dilimler
   const pieces = [];
   for (let start = 0; start < audio.length; start += CHUNK) {
     const piece = audio.subarray(start, Math.min(audio.length, start + CHUNK));
@@ -257,7 +296,7 @@ function finishEnroll() {
     const rest = meanProfile(embeds.filter((_, j) => j !== i));
     min = Math.min(min, cosine(embeds[i], rest));
   }
-  state.threshold = Math.max(0.68, Math.min(0.85, min - 0.06));
+  state.threshold = Math.max(0.55, Math.min(MAX_AUTO_THRESHOLD, min - 0.1));
   store.set('profile', JSON.stringify(Array.from(state.profile)));
   store.set('threshold', String(state.threshold));
   state.mode = 'idle';
@@ -297,6 +336,7 @@ function micError(err) {
 async function start() {
   setOrb('loading', 'Hazırlanıyor...');
   unlockSpeech();
+  loadScreens();
   try {
     await ensureEngine();
     state.mode = 'listen';
@@ -336,6 +376,74 @@ document.addEventListener('visibilitychange', () => {
     state.vad?.start().catch(() => {});
   }
 });
+
+// ---- Pencereler ve ekranlar ---------------------------------------------
+
+/** Birden cok ekrani okumak icin izin ister (Chrome/Edge masaustu). Dokunma aninda cagrilmali. */
+async function loadScreens() {
+  if (!('getScreenDetails' in window)) return;
+  try {
+    const details = await window.getScreenDetails();
+    state.screens = details;
+    details.addEventListener?.('screenschange', updateScreenInfo);
+  } catch { /* izin verilmedi: tek ekran kullanilir */ }
+  updateScreenInfo();
+}
+
+/** Ekranlar soldan saga 1, 2, 3 diye siralanir. */
+function screenList() {
+  const list = state.screens?.screens?.length ? [...state.screens.screens] : [window.screen];
+  return list.sort((a, b) => (a.availLeft ?? a.left ?? 0) - (b.availLeft ?? b.left ?? 0));
+}
+
+function updateScreenInfo() {
+  const n = screenList().length;
+  const el = $('set-screens-info');
+  if (el) el.textContent = state.screens ? `${n} ekran görüyorum.` : 'Ekran izni verilmedi, yalnızca bu ekranı görüyorum.';
+}
+
+function placeRect(s, place) {
+  const L = s.availLeft ?? 0, T = s.availTop ?? 0, W = s.availWidth, H = s.availHeight;
+  const hw = Math.floor(W / 2), hh = Math.floor(H / 2);
+  const r = {
+    tam: [L, T, W, H], sol: [L, T, hw, H], sag: [L + hw, T, W - hw, H], ust: [L, T, W, hh], alt: [L, T + hh, W, H - hh],
+    'sol-ust': [L, T, hw, hh], 'sag-ust': [L + hw, T, W - hw, hh], 'sol-alt': [L, T + hh, hw, H - hh], 'sag-alt': [L + hw, T + hh, W - hw, H - hh],
+  }[place] || [L, T, W, H];
+  return { left: r[0], top: r[1], width: r[2], height: r[3] };
+}
+
+function runActions(actions) {
+  const screens = screenList();
+  for (const a of actions) {
+    if (a.type === 'close') {
+      state.windows = state.windows.filter((w) => {
+        if (a.screen !== 'all' && w.screen !== a.screen) return !w.win.closed;
+        try { w.win.close(); } catch { /* zaten kapali */ }
+        return false;
+      });
+      continue;
+    }
+    if (a.type !== 'open') continue;
+    const idx = Math.min(screens.length, a.screen) - 1;
+    const r = placeRect(screens[idx], a.place);
+    const name = `nerv-${a.screen}-${a.place}`;
+    // Ayni yere daha once acilan pencere varsa onun yerine gecsin
+    state.windows = state.windows.filter((w) => {
+      if (w.name !== name) return !w.win.closed;
+      try { w.win.close(); } catch { /* yok */ }
+      return false;
+    });
+    const win = window.open(a.url, name, `popup=yes,left=${r.left},top=${r.top},width=${r.width},height=${r.height}`);
+    if (!win) {
+      log('err', 'Pencere açılamadı: tarayıcı açılır pencereleri engelledi. Adres çubuğundaki simgeden bu site için "her zaman izin ver" seç.');
+      continue;
+    }
+    state.windows.push({ win, name, screen: a.screen });
+    log('note', `Açıldı: ${new URL(a.url).hostname} (ekran ${idx + 1}, ${a.place})`);
+  }
+}
+
+$('set-screens').addEventListener('click', () => loadScreens());
 
 // ---- Konusma (agiz) ------------------------------------------------------
 

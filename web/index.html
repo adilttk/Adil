@@ -56,6 +56,7 @@
     <button id="orb" class="orb" data-state="off" aria-label="Dinlemeyi başlat veya durdur"><span></span></button>
     <p id="status" class="status">Başlatmak için dokun</p>
     <p id="score" class="score"></p>
+    <button id="its-me" hidden>Bu bendim, beni tanı</button>
     <ol id="log" class="log" aria-live="polite"></ol>
   </section>
 
@@ -73,6 +74,10 @@
       <span>Ses eşiği: <b id="set-threshold-val"></b><small>Yüksek değer başkalarını daha sıkı eler ama seni de kaçırabilir. Son ölçülen benzerlik: <b id="set-last-score">yok</b></small></span>
       <input type="range" id="set-threshold" min="0.55" max="0.95" step="0.01">
     </label>
+    <div class="col">
+      <span>Ekranlar<small>Nerv istediğin siteyi istediğin ekrana ve ekranın istediğin yarısına açar. Örnek: "Nerv, YouTube'u ikinci ekranın soluna aç". Bilgisayarda Chrome ya da Edge gerekir; ilk seferde ekran ve açılır pencere iznini ver. <b id="set-screens-info"></b></small></span>
+      <button id="set-screens">Ekranlarımı tanı</button>
+    </div>
     <button id="set-reenroll">Sesimi yeniden tanıt</button>
     <button id="set-clear">Hafızayı sil</button>
     <button id="set-logout">Bu cihazdan çık</button>
