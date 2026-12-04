@@ -62,6 +62,14 @@ function show(view) {
   for (const v of ['auth', 'enroll', 'main', 'settings']) $(`view-${v}`).hidden = v !== view;
 }
 
+const diag = { mic: 'kapalı', heard: '-', sent: '-' };
+const clock = () => new Date().toLocaleTimeString('tr-TR');
+function setDiag(patch) {
+  Object.assign(diag, patch);
+  const el = $('diag');
+  if (el) el.textContent = `Mikrofon: ${diag.mic} · Son konuşma algılama: ${diag.heard} · Son gönderim: ${diag.sent}`;
+}
+
 function setOrb(s, text) {
   $('orb').dataset.state = s;
   if (text !== undefined) $('status').textContent = text;
@@ -190,6 +198,7 @@ async function ensureEngine() {
       audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
     }),
     onSpeechStart: () => {
+      setDiag({ heard: clock() });
       if (state.mode === 'listen' && !state.speaking) setOrb('hearing', 'Dinliyorum');
     },
     onVADMisfire: () => {
@@ -240,6 +249,7 @@ async function onSegment(audio) {
 /** Adil'in sesi oldugu kesinlesen parcayi buluta gonderir, cevabi okur. */
 async function sendToBrain(audio) {
   setOrb('mine', 'Seni duydum');
+  setDiag({ sent: `${clock()} gönderiliyor...` });
   const active = Date.now() < state.activeUntil;
   let result;
   try {
@@ -250,9 +260,11 @@ async function sendToBrain(audio) {
     });
   } catch (err) {
     log('err', err.message);
+    setDiag({ sent: `${clock()} hata` });
     if (err.status === 401) { stop(); store.del('pass'); showAuth('login'); return; }
     return flash('Bir hata oldu, aşağıdaki kırmızı yazıya bak');
   }
+  setDiag({ sent: `${clock()} ${!result.text ? 'boş' : result.addressed ? 'cevaplandı' : '"Nerv" denmedi'}` });
   if (!result.text) return flash('Ses geldi ama sözleri anlaşılamadı, tekrar söyle');
   if (!result.addressed) {
     log('note', result.text);
@@ -366,6 +378,7 @@ async function start() {
     state.mode = 'listen';
     await state.vad.start();
     state.running = true;
+    setDiag({ mic: 'açık' });
     await keepAwake();
     setOrb('listening', listeningText());
   } catch (err) {
@@ -379,6 +392,7 @@ function stop() {
   state.running = false;
   state.activeUntil = 0;
   state.vad?.pause();
+  setDiag({ mic: 'kapalı' });
   speechSynthesis?.cancel();
   state.wakeLock?.release?.().catch(() => {});
   state.wakeLock = null;
@@ -491,7 +505,10 @@ if ('speechSynthesis' in window) {
 }
 
 /** iPhone: mikrofon acikken de sesin hoparlorden cikmasi icin ses oturumunu ayarla. */
+let audioSessionSet = false;
 function setAudioSession() {
+  if (audioSessionSet || state.vad) return; // mikrofon acildiktan sonra degistirme
+  audioSessionSet = true;
   try { if (navigator.audioSession) navigator.audioSession.type = 'play-and-record'; } catch { /* desteklenmiyor */ }
 }
 
@@ -504,8 +521,10 @@ function unlockSpeech() {
   const u = new SpeechSynthesisUtterance('Tamam');
   u.lang = 'tr-TR';
   if (voice) u.voice = voice;
-  u.volume = 0.6;
-  u.rate = 1.2;
+  u.volume = 0.4;
+  u.rate = 1.3;
+  // Bu kisa sozcuk mikrofona geri girerse dikkate alinmasin
+  state.speakingEndedAt = Date.now() + 1500;
   speechSynthesis.speak(u);
 }
 
@@ -514,7 +533,6 @@ function speak(text, { force = false } = {}) {
     log('err', 'Bu tarayıcı sesli okumayı desteklemiyor.');
     return Promise.resolve();
   }
-  setAudioSession();
   try { speechSynthesis.cancel(); speechSynthesis.resume(); } catch { /* yok */ }
   // Uzun metinler iOS'ta yarida kesilebildigi icin cumle cumle okunur
   const parts = text.match(/[^.!?…]+[.!?…]*\s*/g) || [text];
@@ -535,7 +553,8 @@ function speak(text, { force = false } = {}) {
       u.rate = 1.05;
       // Bazi tarayicilar bitis olayini hic gondermez; takilip kalmamak icin sure siniri
       let finished = false;
-      const guard = setTimeout(() => step(next), 4000 + u.text.length * 120);
+      // iOS bitis olayini gondermezse dinleme takili kalmasin: en cok 15 sn
+      const guard = setTimeout(() => step(next), Math.min(15000, 3000 + u.text.length * 100));
       const step = (fn) => { if (finished) return; finished = true; clearTimeout(guard); fn(); };
       u.onend = () => step(next);
       u.onerror = (ev) => {
