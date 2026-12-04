@@ -71,6 +71,14 @@ function log(kind, text) {
   const li = document.createElement('li');
   li.className = kind;
   li.textContent = text;
+  if (kind === 'nerv') {
+    // Dokunma aninda konusma iPhone'da her zaman calisir
+    const b = document.createElement('button');
+    b.className = 'ghost say';
+    b.textContent = '🔊 Sesli oku';
+    b.addEventListener('click', () => { unlockSpeech(); speak(text, { force: true }); });
+    li.append(document.createElement('br'), b);
+  }
   const list = $('log');
   list.prepend(li);
   while (list.children.length > 30) list.lastChild.remove();
@@ -79,13 +87,21 @@ function log(kind, text) {
 // ---- Bulut beyni ---------------------------------------------------------
 
 async function api(path, options = {}) {
-  const res = await fetch(path, {
-    ...options,
-    headers: { ...(options.headers || {}), authorization: `Bearer ${state.password}` },
-  });
+  let res;
+  try {
+    res = await fetch(path, {
+      ...options,
+      headers: { ...(options.headers || {}), authorization: `Bearer ${state.password}` },
+    });
+  } catch {
+    const err = new Error('Beyne ulaşılamadı. İnternet bağlantını kontrol et.');
+    err.status = 0;
+    throw err;
+  }
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    const err = new Error(data.error || `Hata ${res.status}`);
+    const msg = data.error || `Sunucu hatası (${res.status}).`;
+    const err = new Error(data.detail ? `${msg} Ayrıntı: ${data.detail}` : msg);
     err.status = res.status;
     throw err;
   }
@@ -235,12 +251,12 @@ async function sendToBrain(audio) {
   } catch (err) {
     log('err', err.message);
     if (err.status === 401) { stop(); store.del('pass'); showAuth('login'); return; }
-    return setOrb('listening', listeningText());
+    return flash('Bir hata oldu, aşağıdaki kırmızı yazıya bak');
   }
-  if (!result.text) return setOrb('listening', listeningText());
+  if (!result.text) return flash('Ses geldi ama sözleri anlaşılamadı, tekrar söyle');
   if (!result.addressed) {
-    if (state.journal) log('note', result.text);
-    return setOrb('listening', listeningText());
+    log('note', result.text);
+    return flash('Duydum. Cevap vermem için "Nerv" diye başla');
   }
   log('me', result.text);
   if (result.actions?.length) runActions(result.actions);
@@ -265,6 +281,12 @@ $('its-me').addEventListener('click', async () => {
   $('score').textContent = `öğrendim, yeni eşik ${state.threshold.toFixed(2)}`;
   state.queue = state.queue.then(() => sendToBrain(r.audio)).catch((err) => console.error(err));
 });
+
+/** Durumu birkac saniye gosterip dinleme yazisina doner. */
+function flash(text) {
+  setOrb('listening', text);
+  setTimeout(() => { if (state.mode === 'listen' && !state.speaking && $('status').textContent === text) setOrb('listening', listeningText()); }, 4000);
+}
 
 function listeningText() {
   return Date.now() < state.activeUntil ? 'Dinliyorum, devam et' : 'Dinliyorum. "Nerv" diye seslen';
@@ -447,11 +469,20 @@ function runActions(actions) {
 
 $('set-screens').addEventListener('click', () => loadScreens());
 
+$('set-voice-test').addEventListener('click', () => {
+  unlockSpeech();
+  pickVoice();
+  const n = 'speechSynthesis' in window ? speechSynthesis.getVoices().length : 0;
+  $('set-voice-info').textContent = voice ? `Ses: ${voice.name}` : `Türkçe ses bulunamadı (${n} ses var), varsayılan ses kullanılacak.`;
+  speak('Merhaba Adil, sesimi duyuyor musun?', { force: true });
+});
+
 // ---- Konusma (agiz) ------------------------------------------------------
 
 let voice = null;
 function pickVoice() {
-  const voices = speechSynthesis.getVoices().filter((v) => v.lang && v.lang.toLowerCase().startsWith('tr'));
+  const voices = speechSynthesis.getVoices().filter((v) => v.lang && v.lang.toLowerCase().replace('_', '-').startsWith('tr'));
+  // Turkce ses yoksa voice bos kalir; lang='tr-TR' ile tarayicinin varsayilani kullanilir
   voice = voices.find((v) => /premium|enhanced|gelişmiş/i.test(v.name)) || voices[0] || null;
 }
 if ('speechSynthesis' in window) {
@@ -459,16 +490,32 @@ if ('speechSynthesis' in window) {
   speechSynthesis.addEventListener?.('voiceschanged', pickVoice);
 }
 
-/** iOS, ilk konusmayi dokunma aninda ister; sessiz bir cumleyle kilidi acar. */
+/** iPhone: mikrofon acikken de sesin hoparlorden cikmasi icin ses oturumunu ayarla. */
+function setAudioSession() {
+  try { if (navigator.audioSession) navigator.audioSession.type = 'play-and-record'; } catch { /* desteklenmiyor */ }
+}
+
+/** iOS, ilk konusmayi dokunma aninda ister; kisa gercek bir sozcukle kilidi acar. */
 function unlockSpeech() {
   if (!('speechSynthesis' in window)) return;
-  const u = new SpeechSynthesisUtterance(' ');
-  u.volume = 0;
+  setAudioSession();
+  pickVoice();
+  try { speechSynthesis.cancel(); speechSynthesis.resume(); } catch { /* yok */ }
+  const u = new SpeechSynthesisUtterance('Tamam');
+  u.lang = 'tr-TR';
+  if (voice) u.voice = voice;
+  u.volume = 0.6;
+  u.rate = 1.2;
   speechSynthesis.speak(u);
 }
 
-function speak(text) {
-  if (!('speechSynthesis' in window)) return Promise.resolve();
+function speak(text, { force = false } = {}) {
+  if (!('speechSynthesis' in window)) {
+    log('err', 'Bu tarayıcı sesli okumayı desteklemiyor.');
+    return Promise.resolve();
+  }
+  setAudioSession();
+  try { speechSynthesis.cancel(); speechSynthesis.resume(); } catch { /* yok */ }
   // Uzun metinler iOS'ta yarida kesilebildigi icin cumle cumle okunur
   const parts = text.match(/[^.!?…]+[.!?…]*\s*/g) || [text];
   state.speaking = true;
@@ -481,7 +528,7 @@ function speak(text) {
       resolve();
     };
     const next = () => {
-      if (i >= parts.length || state.mode !== 'listen') return done();
+      if (i >= parts.length || (!force && state.mode !== 'listen')) return done();
       const u = new SpeechSynthesisUtterance(parts[i++].trim());
       u.lang = 'tr-TR';
       if (voice) u.voice = voice;
@@ -491,7 +538,10 @@ function speak(text) {
       const guard = setTimeout(() => step(next), 4000 + u.text.length * 120);
       const step = (fn) => { if (finished) return; finished = true; clearTimeout(guard); fn(); };
       u.onend = () => step(next);
-      u.onerror = () => step(done);
+      u.onerror = (ev) => {
+        if (ev?.error && ev.error !== 'interrupted' && ev.error !== 'canceled') log('err', `Sesli okuma çalışmadı (${ev.error}). Telefonun sessiz tuşunu ve ses düzeyini kontrol et, balondaki "Sesli oku" düğmesine dokun.`);
+        step(done);
+      };
       speechSynthesis.speak(u);
     };
     next();

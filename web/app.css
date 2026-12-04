@@ -53,3 +53,4 @@ input[type=checkbox] { width: 26px; height: 26px; accent-color: var(--accent); f
 input[type=range] { width: 100%; accent-color: var(--accent); }
 .note { color: var(--dim); font-size: 14px; }
 [hidden] { display: none !important; }
+.log li .say { margin-top: 6px; padding: 4px 10px; font-size: 13px; }

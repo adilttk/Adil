@@ -332,6 +332,11 @@ export async function handle(req, store) {
     return json({ error: 'Bulunamadı.' }, 404);
   } catch (e) {
     if (e instanceof UpstreamError && e.status === 429) return json({ error: 'Ücretsiz kullanım sınırına takıldık, biraz sonra tekrar dene.' }, 429);
+    if (e instanceof UpstreamError && (e.status === 401 || e.status === 403)) return json({ error: 'Groq anahtarı çalışmıyor. Ayarlardan yeniden kurulum gerekebilir.' }, 502);
+    if (e instanceof UpstreamError) return json({ error: 'Groq servisi (konuşmayı yazıya çeviren) hata verdi.', detail: e.message.slice(0, 200) }, 502);
+    if (e instanceof Anthropic.PermissionDeniedError) return json({ error: 'Claude anahtarının bu modele izni yok.', detail: String(e.message).slice(0, 200) }, 502);
+    if (e instanceof Anthropic.BadRequestError || e instanceof Anthropic.NotFoundError) return json({ error: 'Claude isteği kabul etmedi.', detail: String(e.message).slice(0, 200) }, 502);
+    if (e instanceof Anthropic.APIConnectionError) return json({ error: 'Claude servisine ulaşılamadı, biraz sonra tekrar dene.' }, 502);
     if (e instanceof Anthropic.AuthenticationError) return json({ error: 'Claude anahtarı geçersiz.' }, 502);
     if (e instanceof Anthropic.RateLimitError) return json({ error: 'Claude kullanım sınırına takıldık, biraz sonra tekrar dene.' }, 429);
     console.error('nerv hata:', e);
