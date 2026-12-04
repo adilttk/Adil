@@ -125,3 +125,46 @@ test('bozuk yazilmis yanki da yakalanir, yeni soru yakalanmaz', () => {
   assert.equal(echoesReply('Peki yarın hava nasıl olacak', reply), false);
   assert.equal(echoesReply('Saat kaç', 'Saat sabah altı on yedi.'), false);
 });
+
+import { dropVocative } from '../brain/core.mjs';
+
+test('cevaptaki "Adil" hitabi cikarilir', () => {
+  assert.equal(dropVocative('Saat sabah altı on yedi, Adil.'), 'Saat sabah altı on yedi.');
+  assert.equal(dropVocative('Adil, dolar 34 lira.'), 'Dolar 34 lira.');
+  assert.equal(dropVocative('Bunu tam anlayamadım Adil, BIST 100 mü?'), 'Bunu tam anlayamadım Adil, BIST 100 mü?'.replace(' Adil,', ' Adil,'));
+  assert.equal(dropVocative('Tamam Adil.'), 'Tamam.');
+  assert.equal(dropVocative('Ahmet Adil Tetik senin adın.'), 'Ahmet Adil Tetik senin adın.');
+});
+
+test('"Nerv" denmeyen devam cumlesi anlamsizsa cevap verilmez', async () => {
+  const data = new Map();
+  const store = { get: async (k) => data.get(k) ?? null, set: async (k, v) => { data.set(k, v); } };
+  const { pbkdf2Sync } = await import('node:crypto');
+  const salt = 'cd'.repeat(16);
+  data.set('config', { salt, passHash: pbkdf2Sync('dogru-sifre-1', salt, 20000, 32, 'sha256').toString('hex'), groqKey: 'g' });
+  const realFetch = globalThis.fetch;
+  let heard = 'Mili indisi?';
+  let prompt = '';
+  globalThis.fetch = async (url, opts) => {
+    if (String(url).endsWith('/models')) return Response.json({ data: [{ id: 'whisper-large-v3-turbo' }, { id: 'llama-3.3-70b-versatile' }] });
+    if (String(url).endsWith('/audio/transcriptions')) return Response.json({ text: heard });
+    prompt = JSON.parse(opts.body).messages[0].content;
+    return Response.json({ choices: [{ message: { content: heard.includes('Nerv') ? 'Dolar 34 lira, Adil.' : '[[SESSIZ]]' } }] });
+  };
+  try {
+    const hear = async () => (await handle(new Request('http://x/api/hear?active=1', { method: 'POST', headers: { authorization: 'Bearer dogru-sifre-1' }, body: new Uint8Array(5000) }), store)).json();
+    const r = await hear();
+    assert.equal(r.addressed, false);
+    assert.equal(r.reply, null);
+    assert.match(prompt, /SESSIZ/);
+    assert.equal((data.get('history') || []).length, 0);
+    assert.equal(data.get('journal').at(-1).text, 'Mili indisi?');
+    heard = 'Nerv dolar kaç';
+    const r2 = await hear();
+    assert.equal(r2.addressed, true);
+    assert.equal(r2.reply, 'Dolar 34 lira.');
+    assert.doesNotMatch(prompt, /SESSIZ/);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});

@@ -406,12 +406,26 @@ function stamp() {
   return new Date().toLocaleString('tr-TR', { timeZone: 'Europe/Istanbul', day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
 }
 
+/** "..., Adil." gibi hitaplari cevaptan cikarir (istenmiyor). */
+export function dropVocative(reply) {
+  return String(reply || '')
+    .replace(/^\s*Adil\s*[,!]\s*/u, '')
+    .replace(/,\s*Adil\s*(?=[.!?…,])/gu, '')
+    .replace(/\s+Adil\s*(?=[.!?…]\s*$)/u, '')
+    .replace(/^\p{Ll}/u, (ch) => ch.toLocaleUpperCase('tr'))
+    .trim();
+}
+
+const SILENT_RE = /\[\[\s*SESS[İI]Z\s*\]\]/iu;
+
 /** Adil'in Nerv'e soyledigi bir cumleye cevap uretir ve hafizaya yazar. */
-async function converse(store, config, text, memory, screens = 1) {
+
+async function converse(store, config, text, memory, screens = 1, { followUp = false } = {}) {
   const { history, journal } = memory;
   let system = `${SYSTEM_PROMPT}\n\nŞu an: ${nowTR()} (Türkiye saati).\nAdil'in şu an kullandığı ekran sayısı: ${screens}.`;
   const recent = journal.slice(-JOURNAL_CONTEXT);
   if (recent.length) system += `\n\nSon duyduklarım:\n${recent.map((j) => `[${j.t}] ${j.text}`).join('\n')}`;
+  if (followUp) system += '\n\nBu son cümlede "Nerv" denmedi; yalnızca az önceki konuşmanın devamı olabileceği için sana iletildi. Cümle sana yöneltilmiş açık bir soru ya da istek değilse (yarım, anlamsız, senin kendi cevabının yankısı ya da başkasıyla konuşma gibi görünüyorsa) yalnızca [[SESSIZ]] yaz, başka hiçbir şey yazma. Anlamadığını söyleme, soru sorma.';
   const messages = [...history.map((m) => ({ role: m.role, content: m.content })), { role: 'user', content: text }];
   const plan = await claudePlan(store, config);
   let notice = null;
@@ -420,7 +434,9 @@ async function converse(store, config, text, memory, screens = 1) {
   const raw = plan.claude
     ? await replyWithClaude(store, config, system, messages, { search: plan.search })
     : await replyWithGroq(config, system, messages);
-  const { text: reply, actions: all } = extractActions(raw);
+  if (followUp && SILENT_RE.test(raw)) return { reply: null, actions: [], notice, silent: true };
+  const { text: spoken, actions: all } = extractActions(String(raw).replace(SILENT_RE, ''));
+  const reply = dropVocative(spoken);
   const pc = all.filter((a) => a.type === 'pc');
   const actions = all.filter((a) => a.type !== 'pc');
   if (pc.length) {
@@ -583,7 +599,8 @@ export async function handle(req, store) {
       const lastReply = [...((await store.get('history')) || [])].reverse().find((m) => m.role === 'assistant')?.content;
       if (lastReply && !containsWake(text) && echoesReply(text, lastReply)) return json({ text: '', addressed: false, echo: true });
       // Cevaptan sonraki "Nerv"siz devam suresinde nezaket sozlerine (ya da yankiya benzeyen kisa parcalara) cevap verilmez
-      const addressed = containsWake(text) || (active && !isSmallTalk(text));
+      const wake = containsWake(text);
+      let addressed = wake || (active && !isSmallTalk(text));
       const memory = await loadMemory(store);
       let reply = null;
       let actions = [];
@@ -592,8 +609,11 @@ export async function handle(req, store) {
         const agenda = await getAgenda(store, config).catch((e) => ({ error: e.message }));
         reply = agenda.items ? agendaSpeech(agenda) : agenda.pending ? 'Gündem hazırlanıyor, bir dakika sonra tekrar sor.' : agenda.error;
       } else if (addressed) {
-        ({ reply, actions, notice } = await converse(store, config, text, memory, screens));
-      } else if (keep) {
+        let silent;
+        ({ reply, actions, notice, silent } = await converse(store, config, text, memory, screens, { followUp: !wake }));
+        if (silent) addressed = false; // Nerv'e soylenmemis: cevap yok, gunluge yazilir
+      }
+      if (!addressed && keep) {
         await store.set('journal', [...memory.journal, { t: stamp(), text }].slice(-JOURNAL_LINES));
       }
       return json({ text, addressed, reply, actions, notice });
