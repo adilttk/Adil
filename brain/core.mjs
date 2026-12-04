@@ -50,9 +50,11 @@ Kurallar:
 - Ekran panelleri: Nerv ekranında üstte iki büyük panel (sol, sag) ve altta beş küçük panel (alt1 ... alt5, soldan sağa) var. Adil bir panelde bir şey göstermeni isterse:
   [[PANEL yer=<sol|sag|alt1|alt2|alt3|alt4|alt5> icerik=<sohbet|gundem|saat|hava|doviz|harcama|bilgisayar|notlar|arastirma|projeler|web|bos> adres=<yalnızca web için tam https adresi>]]
   Örnek: "sağ panelde YouTube'u aç" -> [[PANEL yer=sag icerik=web adres=https://www.youtube.com]].
+- Araştırma: Adil açıkça bir konuyu "araştır" derse (kısa bir bilgi sorusu değil, araştırma işi) cevabına [[ARASTIR konu="<konu>" proje="<söylediyse proje adı>"]] ekle; sesli kısımda yalnızca "Araştırıyorum, bitince haber veririm." de.
+- Projeler: Adil "X projesine şunu not et / ekle" derse [[NOT proje="<X>" metin="<not>"]] ekle ve "Not ettim." de. Proje notları aşağıda verilmişse sorulduğunda onlardan cevap ver.
 - "Son duyduklarım" bölümü Adil'in sana seslenmeden söyledikleridir. Bunları yalnızca bağlam olarak kullan, kendiliğinden yorumlama.`;
 
-const ACTION_RE = /\[\[\s*(AC|AÇ|KAPAT|PC|PANEL)\b([^\]]*)\]\]/giu;
+const ACTION_RE = /\[\[\s*(AC|AÇ|KAPAT|PC|PANEL|ARASTIR|ARAŞTIR|NOT)\b([^\]]*)\]\]/giu;
 const PLACES = new Set(['tam', 'sol', 'sag', 'ust', 'alt', 'sol-ust', 'sag-ust', 'sol-alt', 'sag-alt']);
 const ascii = (s) => String(s || '').toLocaleLowerCase('tr').replace(/ğ/g, 'g').replace(/ü/g, 'u').replace(/ş/g, 's').replace(/ı/g, 'i').replace(/ö/g, 'o').replace(/ç/g, 'c');
 
@@ -93,6 +95,21 @@ export function extractActions(reply) {
   const actions = [];
   const text = String(reply || '').replace(ACTION_RE, (_, verb, args) => {
     const get = (k) => (args.match(new RegExp(`${k}\\s*=\\s*"?([^"\\s\\]]+)`, 'iu')) || [])[1];
+    const quoted = (k) => {
+      const m = args.match(new RegExp(`${k}\\s*=\\s*(?:"([^"]*)"|([^\\s\\]]+))`, 'iu'));
+      return m ? (m[1] ?? m[2]).trim() : '';
+    };
+    if (/^ara[sş]t[iı]r$/iu.test(verb)) {
+      const topic = quoted('konu');
+      if (topic) actions.push({ type: 'research', topic: topic.slice(0, 300), ...(quoted('proje') ? { project: quoted('proje').slice(0, 60) } : {}) });
+      return '';
+    }
+    if (/^not$/i.test(verb)) {
+      const project = quoted('proje');
+      const note = quoted('metin');
+      if (project && note) actions.push({ type: 'note', project: project.slice(0, 60), text: note.slice(0, 2000) });
+      return '';
+    }
     if (/^panel$/i.test(verb)) {
       const slot = ascii(get('yer') || '');
       const content = ascii(get('icerik') || '');
@@ -302,26 +319,32 @@ function dayKey() {
 }
 
 /** Bir cevabin tahmini maliyeti (dolar). */
-export function usageCost(usage = {}) {
+export function usageCost(usage = {}, price = PRICE) {
   const prompt = (usage.input_tokens || 0) + (usage.cache_creation_input_tokens || 0) + (usage.cache_read_input_tokens || 0);
   const long = prompt > 100_000;
-  const pin = long ? PRICE.inLong : PRICE.in;
-  const pout = long ? PRICE.outLong : PRICE.out;
+  const pin = long ? price.inLong : price.in;
+  const pout = long ? price.outLong : price.out;
   const tokens = (usage.input_tokens || 0) * pin + (usage.cache_creation_input_tokens || 0) * pin * 1.25
     + (usage.cache_read_input_tokens || 0) * pin * 0.1 + (usage.output_tokens || 0) * pout;
   const searches = usage.server_tool_use?.web_search_requests || 0;
-  return { total: tokens + searches * PRICE.search, search: searches * PRICE.search, searches };
+  return { total: tokens + searches * price.search, search: searches * price.search, searches };
 }
 
 export async function getSpend(store) {
   const s = await store.get(`spend:${monthKey()}`);
-  return { month: monthKey(), total: s?.total || 0, search: s?.search || 0, searches: s?.searches || 0, cap: BUDGET.totalUsd, searchCap: BUDGET.searchUsd };
+  return { month: monthKey(), total: s?.total || 0, search: s?.search || 0, searches: s?.searches || 0, research: s?.research || 0, cap: BUDGET.totalUsd, searchCap: BUDGET.searchUsd };
 }
 
-async function addSpend(store, cost) {
+async function addSpend(store, cost, kind = 'chat') {
   const key = `spend:${monthKey()}`;
   const s = (await store.get(key)) || { total: 0, search: 0, searches: 0 };
-  await store.set(key, { total: s.total + cost.total, search: s.search + cost.search, searches: (s.searches || 0) + cost.searches });
+  await store.set(key, {
+    ...s,
+    total: s.total + cost.total,
+    search: s.search + cost.search,
+    searches: (s.searches || 0) + cost.searches,
+    ...(kind === 'research' ? { research: (s.research || 0) + cost.total } : {}),
+  });
 }
 
 /** Claude kullanilabilir mi, web aramasi acik mi? */
@@ -404,6 +427,155 @@ async function pcStatus(store) {
   return { paired: !!pc?.hash, createdAt: pc?.createdAt || null, seenAt: pc?.seenAt || null, log: (log || []).slice(-10) };
 }
 
+// ---- Arastirma gorevleri ve projeler --------------------------------------
+// "Nerv, ... arastir" denince sohbetten ayri bir is acilir; arka planda daha guclu modelle
+// web aramasi yapilir, kaynakli Turkce rapor saklanir, bitince kisa ozet sesli okunur.
+
+export const RESEARCH = {
+  model: 'claude-opus-5-5',
+  maxUses: 5, // is basina en cok web aramasi
+  jobCapUsd: 0.5, // is basina harcama ust siniri
+  maxRounds: 4,
+};
+// claude-opus-5-5: $4 / $20 per MTok (tek tarife); yedek modele gecilirse $5 / $25 ile ihtiyatli hesap
+const RESEARCH_PRICE = { in: 4e-6, out: 20e-6, inLong: 4e-6, outLong: 20e-6, search: 0.01 };
+const FALLBACK_PRICE = { in: 5e-6, out: 25e-6, inLong: 5e-6, outLong: 25e-6, search: 0.01 };
+
+const RESEARCH_PROMPT = `Sen Nerv'in araştırma birimisin. Adil için verilen konuyu web aramasıyla araştır ve Türkçe rapor yaz.
+Kurallar:
+- Güncel ve güvenilir kaynak kullan; emin olmadığın şeyi uydurma, belirsizse belirt.
+- Çıktı biçimi tam olarak şöyle olsun:
+ÖZET: <sesli okunacak 2-3 cümlelik özet; liste ve sembol yok>
+RAPOR:
+<başlıklar ve maddelerle düzenli rapor; her önemli bilginin yanında kaynağın adı>
+KAYNAKLAR:
+<her satırda bir kaynak: başlık - adres>`;
+
+export function projectKey(name) {
+  return ascii(name).replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40);
+}
+
+async function loadProjects(store) {
+  return (await store.get('projects')) || {};
+}
+
+/** Projeye not ekler (yoksa proje acilir). */
+export async function addProjectNote(store, name, text) {
+  const key = projectKey(name);
+  if (!key || !String(text || '').trim()) return null;
+  const all = await loadProjects(store);
+  const p = all[key] || { name: String(name).trim().slice(0, 60), notes: [], research: [], createdAt: Date.now() };
+  p.notes = [...p.notes, { t: stamp(), text: String(text).trim().slice(0, 2000) }].slice(-200);
+  all[key] = p;
+  await store.set('projects', all);
+  return p;
+}
+
+/** Sistem istemine eklenecek kisa proje ozeti. */
+function projectsContext(all) {
+  const list = Object.values(all);
+  if (!list.length) return '';
+  return `\n\nAdil'in Nerv projeleri ve son notları:\n${list.slice(0, 10).map((p) => `- ${p.name}: ${p.notes.slice(-5).map((n) => n.text).join(' | ') || 'not yok'}`).join('\n')}`;
+}
+
+/** Yeni arastirma isi olusturur ve arka planda calismasi icin siraya koyar. */
+export async function queueResearch(store, topic, projectName) {
+  const id = `r${Date.now().toString(36)}${randomBytes(2).toString('hex')}`;
+  const project = projectName ? (await loadProjects(store))[projectKey(projectName)]?.name || String(projectName).trim().slice(0, 60) : null;
+  const job = { id, topic: String(topic).trim().slice(0, 300), project, status: 'sırada', at: Date.now() };
+  await store.set(`research:${id}`, job);
+  const index = (await store.get('research:index')) || [];
+  await store.set('research:index', [{ id, topic: job.topic, project, status: job.status, at: job.at }, ...index].slice(0, 30));
+  if (store.schedule) await store.schedule(50);
+  else setTimeout(() => runPendingResearch(store).catch((e) => console.error('arastirma:', e)), 0);
+  return job;
+}
+
+async function updateIndex(store, job) {
+  const index = (await store.get('research:index')) || [];
+  await store.set('research:index', index.map((j) => (j.id === job.id ? { id: job.id, topic: job.topic, project: job.project, status: job.status, at: job.at, cost: job.cost } : j)));
+}
+
+export function parseReport(text) {
+  const t = String(text || '').trim();
+  const sum = t.match(/ÖZET:\s*([\s\S]*?)(?=\n\s*RAPOR:|$)/i)?.[1]?.trim();
+  const body = t.match(/RAPOR:\s*([\s\S]*)$/i)?.[1]?.trim();
+  return { summary: (sum || t.split(/\n/)[0]).replace(/\s+/g, ' ').slice(0, 600), report: body || t };
+}
+
+/** Siradaki isleri teker teker calistirir (Durable Object alarmindan ya da yerelde dogrudan). */
+export async function runPendingResearch(store) {
+  const config = await store.get('config');
+  const index = (await store.get('research:index')) || [];
+  for (const item of index.filter((j) => j.status === 'sırada').reverse()) {
+    const job = await store.get(`research:${item.id}`);
+    if (!job || job.status !== 'sırada') continue;
+    await runResearchJob(store, config, job);
+  }
+}
+
+async function runResearchJob(store, config, job) {
+  job.status = 'çalışıyor';
+  await store.set(`research:${job.id}`, job);
+  await updateIndex(store, job);
+  try {
+    if (!config?.anthropicKey) throw new Error('Araştırma için Claude anahtarı gerekli.');
+    const spend = await getSpend(store);
+    if (spend.total + RESEARCH.jobCapUsd > BUDGET.totalUsd) throw new Error(`Bu ayın ${BUDGET.totalUsd} dolarlık bütçesi araştırmaya yetmiyor.`);
+    const proj = job.project ? (await loadProjects(store))[projectKey(job.project)] : null;
+    let system = `${RESEARCH_PROMPT}\n\nBugün: ${nowTR()}.`;
+    if (proj) system += `\n\n"${proj.name}" projesinin notları (bağlam):\n${proj.notes.slice(-30).map((n) => `[${n.t}] ${n.text}`).join('\n') || 'not yok'}`;
+    const client = makeClaude(config.anthropicKey);
+    let msgs = [{ role: 'user', content: `Araştır: ${job.topic}` }];
+    let cost = 0;
+    let text = '';
+    const sources = new Map();
+    for (let round = 0; round < RESEARCH.maxRounds; round++) {
+      const response = await client.beta.messages.create({
+        model: RESEARCH.model,
+        max_tokens: 8000,
+        output_config: { effort: 'medium' },
+        betas: ['server-side-fallback-2026-07-01'],
+        fallbacks: 'default', // reddederse uygun yedek modelle devam eder
+        system,
+        messages: msgs,
+        tools: [{ type: 'web_search_20260209', name: 'web_search', max_uses: RESEARCH.maxUses, user_location: { type: 'approximate', city: 'Istanbul', country: 'TR', timezone: 'Europe/Istanbul' } }],
+      });
+      const fellBack = (response.usage?.iterations || []).some((e) => e.type === 'fallback_message');
+      const c = usageCost(response.usage, fellBack ? FALLBACK_PRICE : RESEARCH_PRICE);
+      cost += c.total;
+      await addSpend(store, c, 'research');
+      for (const b of response.content || []) {
+        if (b.type === 'text') text += b.text;
+        if (b.type === 'web_search_tool_result' && Array.isArray(b.content)) for (const r of b.content) if (r.url) sources.set(r.url, r.title || r.url);
+      }
+      if (response.stop_reason === 'refusal') throw new Error('Model bu konuda araştırma yapmayı reddetti.');
+      if (response.stop_reason !== 'pause_turn') break;
+      if (cost >= RESEARCH.jobCapUsd) break; // is basina sinir
+      msgs = [...msgs, { role: 'assistant', content: response.content }];
+    }
+    const { summary, report } = parseReport(text);
+    const extra = [...sources].filter(([u]) => !report.includes(u)).map(([u, t]) => `${t} - ${u}`);
+    Object.assign(job, {
+      status: 'bitti',
+      summary,
+      report: extra.length && !/KAYNAKLAR:/i.test(report) ? `${report}\n\nKAYNAKLAR:\n${extra.join('\n')}` : report,
+      cost,
+      doneAt: Date.now(),
+    });
+    if (proj) {
+      const all = await loadProjects(store);
+      const p = all[projectKey(job.project)];
+      if (p) { p.research = [...(p.research || []), job.id].slice(-50); await store.set('projects', all); }
+    }
+    await store.set('research:announce', [...((await store.get('research:announce')) || []), job.id].slice(-10));
+  } catch (e) {
+    Object.assign(job, { status: 'hata', error: String(e.message || e).slice(0, 300), doneAt: Date.now() });
+  }
+  await store.set(`research:${job.id}`, job);
+  await updateIndex(store, job);
+}
+
 // ---- Panel icin site kontrolu ---------------------------------------------
 
 export function framePolicyAllows(headers) {
@@ -461,6 +633,7 @@ async function converse(store, config, text, memory, screens = 1, { followUp = f
   const { history, journal } = memory;
   let system = `${SYSTEM_PROMPT}\n\nŞu an: ${nowTR()} (Türkiye saati).\nAdil'in şu an kullandığı ekran sayısı: ${screens}.`;
   const recent = journal.slice(-JOURNAL_CONTEXT);
+  system += projectsContext(await loadProjects(store));
   if (recent.length) system += `\n\nSon duyduklarım:\n${recent.map((j) => `[${j.t}] ${j.text}`).join('\n')}`;
   if (followUp) system += '\n\nBu son cümlede "Nerv" denmedi; yalnızca az önceki konuşmanın devamı olabileceği için sana iletildi. Cümle sana yöneltilmiş açık bir soru ya da istek değilse (yarım, anlamsız, senin kendi cevabının yankısı ya da başkasıyla konuşma gibi görünüyorsa) yalnızca [[SESSIZ]] yaz, başka hiçbir şey yazma. Anlamadığını söyleme, soru sorma.';
   const messages = [...history.map((m) => ({ role: m.role, content: m.content })), { role: 'user', content: text }];
@@ -475,7 +648,11 @@ async function converse(store, config, text, memory, screens = 1, { followUp = f
   const { text: spoken, actions: all } = extractActions(String(raw).replace(SILENT_RE, ''));
   const reply = dropVocative(spoken);
   const pc = all.filter((a) => a.type === 'pc');
-  const actions = all.filter((a) => a.type !== 'pc');
+  const actions = all.filter((a) => !['pc', 'research', 'note'].includes(a.type));
+  for (const a of all) {
+    if (a.type === 'research') await queueResearch(store, a.topic, a.project);
+    if (a.type === 'note') await addProjectNote(store, a.project, a.text);
+  }
   if (pc.length) {
     const sent = await queuePc(store, pc);
     if (!sent) notice = [notice, 'Bilgisayar yardımcısı bağlı değil; bilgisayar komutu gönderilemedi.'].filter(Boolean).join(' ');
@@ -667,6 +844,28 @@ export async function handle(req, store) {
     }
 
     if (path === '/api/memory' && req.method === 'GET') return json(await loadMemory(store));
+
+    // Arastirmalar ve projeler
+    if (path === '/api/research' && req.method === 'GET') return json({ jobs: (await store.get('research:index')) || [] });
+    if (path === '/api/research/announce' && req.method === 'GET') {
+      const ids = (await store.get('research:announce')) || [];
+      if (!ids.length) return json({ done: [] });
+      await store.set('research:announce', []);
+      const jobs = await Promise.all(ids.map((id) => store.get(`research:${id}`)));
+      return json({ done: jobs.filter(Boolean).map((j) => ({ id: j.id, topic: j.topic, summary: j.summary })) });
+    }
+    if (path.startsWith('/api/research/') && req.method === 'GET') {
+      const job = await store.get(`research:${path.slice('/api/research/'.length).replace(/[^a-z0-9]/gi, '')}`);
+      return job ? json(job) : json({ error: 'Araştırma bulunamadı.' }, 404);
+    }
+    if (path === '/api/projects' && req.method === 'GET') {
+      const all = await loadProjects(store);
+      return json({ projects: Object.entries(all).map(([key, p]) => ({ key, name: p.name, notes: p.notes.length, research: (p.research || []).length, last: p.notes.at(-1)?.text?.slice(0, 120) || '' })) });
+    }
+    if (path.startsWith('/api/projects/') && req.method === 'GET') {
+      const p = (await loadProjects(store))[path.slice('/api/projects/'.length)];
+      return p ? json(p) : json({ error: 'Proje bulunamadı.' }, 404);
+    }
 
     // Bir site panel icinde (iframe) acilabilir mi? X-Frame-Options ve CSP frame-ancestors'a bakar.
     if (path === '/api/frameable' && req.method === 'GET') return json(await frameable(url.searchParams.get('url')));

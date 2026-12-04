@@ -480,6 +480,21 @@ setInterval(() => {
   }
 }, 3000);
 
+// Biten arastirmalari haber ver: ozeti sesli oku (Nerv o an konusmuyorsa)
+setInterval(async () => {
+  if (state.mode !== 'listen' || state.speaking || !state.password) return;
+  try {
+    const { done = [] } = await api('/api/research/announce');
+    if (done.length) panels?.refresh('arastirma');
+    for (const j of done) {
+      const text = `Araştırma bitti: ${j.topic}. ${j.summary || ''}`;
+      log('nerv', text);
+      await speak(text);
+    }
+    if (done.length) setOrb('listening', listeningText());
+  } catch { /* sonra tekrar denenir */ }
+}, 20000);
+
 function listeningText() {
   return Date.now() < state.activeUntil ? 'Dinliyorum, devam et' : 'Dinliyorum. "Nerv" diye seslen';
 }

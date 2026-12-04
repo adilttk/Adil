@@ -1,7 +1,7 @@
 // Cloudflare'da beynin kapisi. Sayfa dosyalari "assets" olarak sunulur,
 // ayarlar ve hafiza tek bir Durable Object icinde (SQLite) durur.
 import { DurableObject } from 'cloudflare:workers';
-import { handle, getAgenda } from '../brain/core.mjs';
+import { handle, getAgenda, runPendingResearch } from '../brain/core.mjs';
 
 export class NervStore extends DurableObject {
   async get(key) {
@@ -15,6 +15,13 @@ export class NervStore extends DurableObject {
     await this.ctx.storage.put(key, value);
     return true;
   }
+  // Arastirma gibi uzun isler istegin disinda, alarmla calisir (alarm basina 15 dk'ya kadar)
+  async schedule(ms) {
+    await this.ctx.storage.setAlarm(Date.now() + ms);
+  }
+  async alarm() {
+    await runPendingResearch({ get: (k) => this.get(k), set: (k, v) => this.set(k, v) });
+  }
 }
 
 function storeFor(env) {
@@ -23,6 +30,7 @@ function storeFor(env) {
     get: (k) => stub.get(k),
     set: (k, v) => stub.set(k, v),
     setIfNew: (k, v) => stub.setIfNew(k, v),
+    schedule: (ms) => stub.schedule(ms),
   };
 }
 
