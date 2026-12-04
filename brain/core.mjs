@@ -47,9 +47,12 @@ Kurallar:
   [[PC is=medya tus=<oynat|sonraki|onceki>]]
   [[PC is=kilitle]]
   Dosya silme, taşıma, yazı yazma, komut çalıştırma, ödeme ve şifre işlerini yapamazsın; istenirse yapamadığını tek cümleyle söyle.
+- Ekran panelleri: Nerv ekranında üstte iki büyük panel (sol, sag) ve altta beş küçük panel (alt1 ... alt5, soldan sağa) var. Adil bir panelde bir şey göstermeni isterse:
+  [[PANEL yer=<sol|sag|alt1|alt2|alt3|alt4|alt5> icerik=<sohbet|gundem|saat|hava|doviz|harcama|bilgisayar|notlar|arastirma|projeler|web|bos> adres=<yalnızca web için tam https adresi>]]
+  Örnek: "sağ panelde YouTube'u aç" -> [[PANEL yer=sag icerik=web adres=https://www.youtube.com]].
 - "Son duyduklarım" bölümü Adil'in sana seslenmeden söyledikleridir. Bunları yalnızca bağlam olarak kullan, kendiliğinden yorumlama.`;
 
-const ACTION_RE = /\[\[\s*(AC|AÇ|KAPAT|PC)\b([^\]]*)\]\]/giu;
+const ACTION_RE = /\[\[\s*(AC|AÇ|KAPAT|PC|PANEL)\b([^\]]*)\]\]/giu;
 const PLACES = new Set(['tam', 'sol', 'sag', 'ust', 'alt', 'sol-ust', 'sag-ust', 'sol-alt', 'sag-alt']);
 const ascii = (s) => String(s || '').toLocaleLowerCase('tr').replace(/ğ/g, 'g').replace(/ü/g, 'u').replace(/ş/g, 's').replace(/ı/g, 'i').replace(/ö/g, 'o').replace(/ç/g, 'c');
 
@@ -90,6 +93,16 @@ export function extractActions(reply) {
   const actions = [];
   const text = String(reply || '').replace(ACTION_RE, (_, verb, args) => {
     const get = (k) => (args.match(new RegExp(`${k}\\s*=\\s*"?([^"\\s\\]]+)`, 'iu')) || [])[1];
+    if (/^panel$/i.test(verb)) {
+      const slot = ascii(get('yer') || '');
+      const content = ascii(get('icerik') || '');
+      if (!slot || !content) return '';
+      let url = get('adres') || '';
+      if (url && !/^https?:\/\//i.test(url)) url = `https://${url}`;
+      try { url = url ? new URL(url).href : ''; } catch { url = ''; }
+      actions.push({ type: 'panel', slot, content, ...(url && /^https?:/i.test(url) ? { url } : {}) });
+      return '';
+    }
     if (/^pc$/i.test(verb)) {
       const a = pcAction(args);
       if (a) actions.push(a);
@@ -391,6 +404,30 @@ async function pcStatus(store) {
   return { paired: !!pc?.hash, createdAt: pc?.createdAt || null, seenAt: pc?.seenAt || null, log: (log || []).slice(-10) };
 }
 
+// ---- Panel icin site kontrolu ---------------------------------------------
+
+export function framePolicyAllows(headers) {
+  const xfo = (headers.get('x-frame-options') || '').toLowerCase();
+  if (xfo.includes('deny') || xfo.includes('sameorigin')) return false;
+  const csp = headers.get('content-security-policy') || '';
+  const fa = csp.split(';').map((s) => s.trim()).find((s) => /^frame-ancestors\b/i.test(s));
+  if (fa && !/\s\*(\s|$)/.test(`${fa} `)) return false;
+  return true;
+}
+
+async function frameable(raw) {
+  let u;
+  try { u = new URL(String(raw || '')); } catch { return { ok: false }; }
+  if (u.protocol !== 'https:' && u.protocol !== 'http:') return { ok: false };
+  try {
+    const res = await fetch(u.href, { redirect: 'follow', signal: AbortSignal.timeout(6000), headers: { 'user-agent': 'Mozilla/5.0 (Nerv panel kontrolu)' } });
+    res.body?.cancel?.();
+    return { ok: framePolicyAllows(res.headers) };
+  } catch {
+    return { ok: false };
+  }
+}
+
 // ---- Hafiza --------------------------------------------------------------
 
 async function loadMemory(store) {
@@ -630,6 +667,9 @@ export async function handle(req, store) {
     }
 
     if (path === '/api/memory' && req.method === 'GET') return json(await loadMemory(store));
+
+    // Bir site panel icinde (iframe) acilabilir mi? X-Frame-Options ve CSP frame-ancestors'a bakar.
+    if (path === '/api/frameable' && req.method === 'GET') return json(await frameable(url.searchParams.get('url')));
 
     if (path === '/api/agenda' && req.method === 'GET') {
       try {

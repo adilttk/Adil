@@ -9,6 +9,7 @@ let ort = null;
 import { embed, cosine, meanProfile, l2norm, SAMPLE_RATE } from './speaker.js';
 import { encodeWav } from './wav.js';
 import { isOwnVoice, bargeTracker, isLowRumble } from './turns.js';
+import { initPanels, slotFrom, TYPES } from './panels.js';
 
 const $ = (id) => document.getElementById(id);
 const store = {
@@ -37,6 +38,7 @@ const state = {
   threshold: Number(store.get('threshold')) || DEFAULT_THRESHOLD,
   journal: store.get('journal') !== '0',
   bargeIn: store.get('bargeIn') !== '0', // Adil konusunca Nerv sussun
+  lvl: 0,
   bargeLevel: store.get('bargeLevel') || 'dusuk', // kesme hassasiyeti: dusuk | orta | yuksek
   barge: null, // Nerv okurken kareleri izleyen sayac
   ring: [], // Nerv okurken son ~1,3 sn'lik mikrofon kareleri (konusmaci kontrolu icin)
@@ -74,7 +76,39 @@ function loadProfile() {
 // ---- Ekranlar ------------------------------------------------------------
 
 function show(view) {
-  for (const v of ['auth', 'enroll', 'main', 'settings', 'agenda']) $(`view-${v}`).hidden = v !== view;
+  for (const v of ['auth', 'enroll', 'main', 'settings', 'agenda', 'report']) $(`view-${v}`).hidden = v !== view;
+  document.body.dataset.view = view;
+}
+
+// Ust cubuktaki saat
+setInterval(() => {
+  const el = $('hud-clock');
+  if (el && !$('view-main').hidden) el.textContent = new Date().toLocaleString('tr-TR', { weekday: 'short', day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit', second: '2-digit' });
+}, 1000);
+
+let panels = null;
+const CONTENT_ALIASES = { altin: 'doviz', kur: 'doviz', dolar: 'doviz', site: 'web', sayfa: 'web', chrome: 'web', arastirmalar: 'arastirma', proje: 'projeler', gecmis: 'sohbet', konusma: 'sohbet', not: 'notlar', bilgisayarim: 'bilgisayar', butce: 'harcama', saat: 'saat' };
+function contentFrom(s) {
+  const t = String(s || '').toLocaleLowerCase('tr').replace(/ğ/g, 'g').replace(/ü/g, 'u').replace(/ş/g, 's').replace(/ı/g, 'i').replace(/ö/g, 'o').replace(/ç/g, 'c').replace(/[^a-z]/g, '');
+  if (TYPES[t]) return t;
+  return CONTENT_ALIASES[t] || null;
+}
+
+/** Arastirma raporunu ayri ekranda gosterir. */
+let reportSummary = '';
+async function openReport(id) {
+  show('report');
+  $('report-title').textContent = 'Yükleniyor...';
+  $('report-body').textContent = '';
+  try {
+    const j = await api(`/api/research/${encodeURIComponent(id)}`);
+    $('report-title').textContent = j.topic;
+    $('report-meta').textContent = `${j.project ? `Proje: ${j.project} · ` : ''}${j.status} · ${j.cost ? `${j.cost.toFixed(2)} $` : ''}`;
+    $('report-body').textContent = j.report || j.error || 'Rapor henüz hazır değil.';
+    reportSummary = j.summary || '';
+  } catch (err) {
+    $('report-title').textContent = err.message;
+  }
 }
 
 const diag = { mic: 'kapalı', heard: '-', sent: '-' };
@@ -198,7 +232,19 @@ $('auth-form').addEventListener('submit', async (e) => {
 function afterAuth() {
   if (state.onlyMe && !state.profile) return show('enroll');
   show('main');
-  loadAgendaMini();
+  if (!panels) {
+    panels = initPanels({
+      api,
+      logEl: $('log'),
+      logHome: $('log-home'),
+      openWindow: (url) => runActions([{ type: 'open', url, screen: 1, place: 'tam' }]),
+      speak: (t) => speak(t, { force: true }),
+      openAgenda: () => { show('agenda'); loadAgenda(); },
+      openReport,
+    });
+  } else {
+    panels.refresh();
+  }
 }
 
 // ---- Ses motoru ----------------------------------------------------------
@@ -242,6 +288,12 @@ async function ensureEngine() {
     // Soz kesme yalnizca ses profili varken ve yalnizca Adil'in sesiyle olur.
     // Nerv'in hoparlorden gelen kendi sesi VAD icin gercek konusmadir; profil olmadan ayirt edilemez.
     onFrameProcessed: (probs, frame) => {
+      // Cekirdegin parlakligi mikrofondaki ses duzeyine gore
+      let s = 0;
+      for (let i = 0; i < frame.length; i += 4) s += frame[i] * frame[i];
+      const lvl = Math.min(1, Math.sqrt(s / (frame.length / 4)) * 12);
+      state.lvl = state.lvl * 0.6 + lvl * 0.4;
+      $('orb').style.setProperty('--lvl', state.speaking ? '0' : state.lvl.toFixed(2));
       if (!(state.mode === 'listen' && state.speaking && state.bargeIn && state.profile && state.speakerSession)) {
         if (state.ring.length) state.ring = [];
         return;
@@ -591,6 +643,12 @@ function placeRect(s, place) {
 function runActions(actions) {
   const screens = screenList();
   for (const a of actions) {
+    if (a.type === 'panel') {
+      const slot = slotFrom(a.slot);
+      const type = contentFrom(a.content);
+      if (panels && slot && type) panels.set(slot, type, a.url);
+      continue;
+    }
     if (a.type === 'close') {
       state.windows = state.windows.filter((w) => {
         if (a.screen !== 'all' && w.screen !== a.screen) return !w.win.closed;
@@ -746,30 +804,13 @@ async function loadAgenda() {
     $('agenda-status').textContent = err.message;
   }
 }
-$('open-agenda').addEventListener('click', () => { show('agenda'); loadAgenda(); });
 
-/** Ana ekrandaki kart: gundemin ilk 5 maddesi. */
-async function loadAgendaMini() {
-  $('agenda-mini').replaceChildren();
-  $('agenda-mini-status').textContent = 'Yükleniyor...';
-  try {
-    const a = await api('/api/agenda');
-    if (a.pending) {
-      $('agenda-mini-status').textContent = 'Hazırlanıyor...';
-      setTimeout(loadAgendaMini, 20000);
-      return;
-    }
-    for (const it of (a.items || []).slice(0, 5)) {
-      const li = document.createElement('li');
-      li.textContent = it.text;
-      $('agenda-mini').append(li);
-    }
-    $('agenda-mini-status').textContent = a.items?.length > 5 ? `ve ${a.items.length - 5} madde daha` : '';
-  } catch (err) {
-    $('agenda-mini-status').textContent = err.message;
-  }
-}
 $('close-agenda').addEventListener('click', () => { speechSynthesis?.cancel(); show('main'); });
+$('close-report').addEventListener('click', () => { speechSynthesis?.cancel(); show('main'); });
+$('report-read').addEventListener('click', () => {
+  unlockSpeech();
+  speak(reportSummary || $('report-body').textContent.slice(0, 1500), { force: true });
+});
 $('agenda-read').addEventListener('click', () => {
   unlockSpeech();
   speak(`Bugünün gündemi. ${agendaItems.map((it, i) => `${i + 1}. ${it.text}`).join(' ')}`, { force: true });
@@ -828,7 +869,6 @@ $('open-settings').addEventListener('click', () => {
   $('set-barge').checked = state.bargeIn;
   $('set-barge-level').value = state.bargeLevel;
   showBargeInfo();
-  $('set-dark').checked = document.documentElement.dataset.theme === 'dark';
   $('set-onlyme').checked = state.onlyMe;
   $('set-threshold').value = String(state.threshold);
   $('set-threshold-val').textContent = state.threshold.toFixed(2);
@@ -838,12 +878,6 @@ $('close-settings').addEventListener('click', () => show('main'));
 $('set-journal').addEventListener('change', (e) => {
   state.journal = e.target.checked;
   store.set('journal', state.journal ? '1' : '0');
-});
-$('set-dark').addEventListener('change', (e) => {
-  if (e.target.checked) document.documentElement.dataset.theme = 'dark';
-  else delete document.documentElement.dataset.theme;
-  store.set('theme', e.target.checked ? 'dark' : 'light');
-  document.querySelector('meta[name=theme-color]')?.setAttribute('content', e.target.checked ? '#0d1220' : '#fff8f1');
 });
 function showBargeInfo() {
   $('set-barge-enroll').hidden = !!state.profile;

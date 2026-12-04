@@ -168,3 +168,22 @@ test('"Nerv" denmeyen devam cumlesi anlamsizsa cevap verilmez', async () => {
     globalThis.fetch = realFetch;
   }
 });
+
+import { framePolicyAllows } from '../brain/core.mjs';
+
+test('panel komutu ayiklanir', () => {
+  const { text, actions } = extractActions("Açtım. [[PANEL yer=sağ icerik=web adres=youtube.com]] [[PANEL yer=alt2 icerik=hava]] [[PANEL yer=sol]]");
+  assert.equal(text, 'Açtım.');
+  assert.deepEqual(actions, [
+    { type: 'panel', slot: 'sag', content: 'web', url: 'https://youtube.com/' },
+    { type: 'panel', slot: 'alt2', content: 'hava' },
+  ]);
+});
+
+test('site panelde acilabilir mi', () => {
+  const h = (o) => new Headers(o);
+  assert.equal(framePolicyAllows(h({})), true);
+  assert.equal(framePolicyAllows(h({ 'x-frame-options': 'SAMEORIGIN' })), false);
+  assert.equal(framePolicyAllows(h({ 'content-security-policy': "default-src 'self'; frame-ancestors 'self'" })), false);
+  assert.equal(framePolicyAllows(h({ 'content-security-policy': 'frame-ancestors *' })), true);
+});

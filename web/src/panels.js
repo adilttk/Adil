@@ -1,0 +1,314 @@
+// Ana ekran panelleri: ustte iki buyuk (sol, sag), altta bes kucuk (a1..a5).
+// Her panelin icerigini Adil secer (panel kosesindeki secim kutusu ya da sesle); secim bu cihazda saklanir.
+
+export const SLOTS = ['sol', 'sag', 'a1', 'a2', 'a3', 'a4', 'a5'];
+
+export const TYPES = {
+  sohbet: 'Sohbet',
+  gundem: 'Gündem',
+  saat: 'Saat',
+  hava: 'Hava',
+  doviz: 'Döviz / altın',
+  harcama: 'Harcama',
+  bilgisayar: 'Bilgisayar',
+  notlar: 'Notlar',
+  arastirma: 'Araştırmalar',
+  projeler: 'Projeler',
+  web: 'Web sayfası',
+  bos: 'Boş',
+};
+
+export const DEFAULT_LAYOUT = {
+  sol: { type: 'sohbet' },
+  sag: { type: 'gundem' },
+  a1: { type: 'saat' },
+  a2: { type: 'hava' },
+  a3: { type: 'harcama' },
+  a4: { type: 'bilgisayar' },
+  a5: { type: 'notlar' },
+};
+
+/** Sesle soylenen yuva adini (sol, sag, alt1..alt5, "ust sol" ...) yuva koduna cevirir. */
+export function slotFrom(s) {
+  const t = String(s || '').toLocaleLowerCase('tr').replace(/ğ/g, 'g').replace(/ü/g, 'u').replace(/ş/g, 's').replace(/ı/g, 'i').replace(/ö/g, 'o').replace(/ç/g, 'c').replace(/[^a-z0-9]/g, '');
+  if (['sol', 'ustsol', 'solust', 'sola'].includes(t)) return 'sol';
+  if (['sag', 'ustsag', 'sagust', 'saga'].includes(t)) return 'sag';
+  const m = t.match(/^(?:alt|a)([1-5])$/) || t.match(/^([1-5])$/);
+  return m ? `a${m[1]}` : null;
+}
+
+/** Bir yerlesim kaydini dogrular; bozuk kayitlar varsayilana doner. */
+export function normalizeLayout(raw) {
+  const out = {};
+  for (const slot of SLOTS) {
+    const p = raw?.[slot];
+    out[slot] = p && TYPES[p.type] ? { type: p.type, ...(p.type === 'web' && /^https?:\/\//i.test(p.url || '') ? { url: p.url } : {}) } : { ...DEFAULT_LAYOUT[slot] };
+  }
+  return out;
+}
+
+const KEY = 'nerv.panels';
+const NOTES = 'nerv.notes';
+const CITY = 'nerv.city';
+const WMO = { 0: 'Açık', 1: 'Az bulutlu', 2: 'Parçalı bulutlu', 3: 'Kapalı', 45: 'Sisli', 48: 'Kırağılı sis', 51: 'Hafif çisenti', 53: 'Çisenti', 55: 'Yoğun çisenti', 61: 'Hafif yağmur', 63: 'Yağmur', 65: 'Kuvvetli yağmur', 66: 'Dondurucu yağmur', 67: 'Dondurucu yağmur', 71: 'Hafif kar', 73: 'Kar', 75: 'Yoğun kar', 77: 'Kar taneleri', 80: 'Sağanak', 81: 'Sağanak', 82: 'Şiddetli sağanak', 85: 'Kar sağanağı', 86: 'Kar sağanağı', 95: 'Gök gürültülü', 96: 'Dolu', 99: 'Dolu' };
+
+const el = (tag, cls, text) => {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text !== undefined) e.textContent = text;
+  return e;
+};
+
+/**
+ * @param {{api:Function, logEl:HTMLElement, logHome:HTMLElement, openWindow:(url:string)=>void, speak:(t:string)=>any, openAgenda:()=>void}} ctx
+ */
+export function initPanels(ctx) {
+  let layout;
+  try { layout = normalizeLayout(JSON.parse(localStorage.getItem(KEY) || 'null')); } catch { layout = normalizeLayout(null); }
+  const cleanups = {};
+
+  const save = () => localStorage.setItem(KEY, JSON.stringify(layout));
+
+  function render(slot) {
+    const box = document.querySelector(`[data-slot="${slot}"]`);
+    if (!box) return;
+    cleanups[slot]?.();
+    cleanups[slot] = null;
+    const cfg = layout[slot];
+    box.replaceChildren();
+    box.dataset.type = cfg.type;
+    const head = el('div', 'panel-head');
+    const title = el('span', 'panel-title', TYPES[cfg.type]);
+    const pick = el('select', 'panel-pick');
+    pick.setAttribute('aria-label', 'Panel içeriğini seç');
+    for (const [k, v] of Object.entries(TYPES)) {
+      const o = el('option', '', v);
+      o.value = k;
+      if (k === cfg.type) o.selected = true;
+      pick.append(o);
+    }
+    pick.addEventListener('change', () => {
+      let url;
+      if (pick.value === 'web') {
+        url = prompt('Panelde açılacak adres (https://...)', cfg.url || 'https://www.google.com/webhp?igu=1');
+        if (!url) { pick.value = cfg.type; return; }
+        if (!/^https?:\/\//i.test(url)) url = `https://${url}`;
+      }
+      set(slot, pick.value, url);
+    });
+    head.append(title, pick);
+    const body = el('div', 'panel-body');
+    box.append(head, body);
+    cleanups[slot] = mount(cfg, body, title) || null;
+  }
+
+  function mount(cfg, body, title) {
+    switch (cfg.type) {
+      case 'sohbet': {
+        // Sohbet gecmisi tek bir listedir; ilk secilen panele tasinir
+        if (ctx.logEl.parentElement !== ctx.logHome) {
+          body.append(el('p', 'note', 'Sohbet başka bir panelde gösteriliyor.'));
+          return null;
+        }
+        body.append(ctx.logEl);
+        return () => ctx.logHome.append(ctx.logEl);
+      }
+      case 'gundem': return gundem(body, title);
+      case 'saat': return saat(body);
+      case 'hava': return hava(body, title);
+      case 'doviz': return doviz(body);
+      case 'harcama': return poll(body, 60000, harcama);
+      case 'bilgisayar': return poll(body, 15000, bilgisayar);
+      case 'notlar': return notlar(body);
+      case 'arastirma': return poll(body, 10000, arastirma);
+      case 'projeler': return poll(body, 30000, projeler);
+      case 'web': return web(body, cfg, title);
+      default: body.append(el('p', 'note', 'Boş panel. Köşeden içerik seç.'));
+        return null;
+    }
+  }
+
+  function poll(body, ms, fn) {
+    let alive = true;
+    const tick = async () => {
+      if (!alive) return;
+      try { await fn(body); } catch (e) { body.replaceChildren(el('p', 'note', e.message)); }
+    };
+    tick();
+    const t = setInterval(tick, ms);
+    return () => { alive = false; clearInterval(t); };
+  }
+
+  function gundem(body, title) {
+    const all = el('button', 'link mini-btn', 'Tümü ›');
+    all.addEventListener('click', () => ctx.openAgenda());
+    title.after(all);
+    return poll(body, 10 * 60000, async () => {
+      const a = await ctx.api('/api/agenda');
+      if (a.pending) { body.replaceChildren(el('p', 'note', 'Gündem hazırlanıyor...')); return; }
+      const ol = el('ol', 'agenda');
+      for (const it of a.items || []) ol.append(el('li', '', it.text));
+      body.replaceChildren(ol);
+    });
+  }
+
+  function saat(body) {
+    const t = el('div', 'big-num');
+    const d = el('div', 'note');
+    body.append(t, d);
+    const tick = () => {
+      const now = new Date();
+      t.textContent = now.toLocaleTimeString('tr-TR', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+      d.textContent = now.toLocaleDateString('tr-TR', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
+    };
+    tick();
+    const i = setInterval(tick, 1000);
+    return () => clearInterval(i);
+  }
+
+  function hava(body, title) {
+    const city = () => localStorage.getItem(CITY) || 'İstanbul';
+    const change = el('button', 'link mini-btn', 'Şehir');
+    change.addEventListener('click', () => {
+      const c = prompt('Hava durumu için şehir', city());
+      if (c) { localStorage.setItem(CITY, c.trim()); stop(); stop = poll(body, 15 * 60000, load); }
+    });
+    title.after(change);
+    const load = async () => {
+      const g = await fetch(`https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(city())}&count=1&language=tr`).then((r) => r.json());
+      const p = g.results?.[0];
+      if (!p) throw new Error(`"${city()}" bulunamadı.`);
+      const w = await fetch(`https://api.open-meteo.com/v1/forecast?latitude=${p.latitude}&longitude=${p.longitude}&current=temperature_2m,weather_code,wind_speed_10m&daily=temperature_2m_max,temperature_2m_min&forecast_days=1&timezone=auto`).then((r) => r.json());
+      const c = w.current;
+      body.replaceChildren(
+        el('div', 'big-num', `${Math.round(c.temperature_2m)}°`),
+        el('div', '', `${p.name} · ${WMO[c.weather_code] || ''}`),
+        el('div', 'note', `En düşük ${Math.round(w.daily.temperature_2m_min[0])}° / en yüksek ${Math.round(w.daily.temperature_2m_max[0])}° · rüzgâr ${Math.round(c.wind_speed_10m)} km/sa`),
+      );
+    };
+    let stop = poll(body, 15 * 60000, load);
+    return () => stop();
+  }
+
+  function doviz(body) {
+    return poll(body, 30 * 60000, async () => {
+      const [fx, gold] = await Promise.all([
+        fetch('https://open.er-api.com/v6/latest/USD').then((r) => r.json()),
+        fetch('https://api.gold-api.com/price/XAU').then((r) => r.json()).catch(() => null),
+      ]);
+      const tl = fx.rates?.TRY;
+      if (!tl) throw new Error('Kur verisi alınamadı.');
+      const fmt = (n) => n.toLocaleString('tr-TR', { maximumFractionDigits: 2, minimumFractionDigits: 2 });
+      const rows = [['Dolar', tl], ['Euro', tl / fx.rates.EUR], ['Sterlin', tl / fx.rates.GBP]];
+      if (gold?.price) rows.push(['Gram altın', (gold.price / 31.1035) * tl]);
+      const dl = el('dl', 'kv');
+      for (const [k, v] of rows) dl.append(el('dt', '', k), el('dd', '', `${fmt(v)} ₺`));
+      body.replaceChildren(dl, el('div', 'note', 'Kur günde bir, altın anlık güncellenir.'));
+    });
+  }
+
+  async function harcama(body) {
+    const s = (await ctx.api('/api/status')).spend;
+    if (!s) return;
+    const pct = Math.min(100, (s.total / s.cap) * 100);
+    const bar = el('div', 'bar');
+    const fill = el('div');
+    fill.style.width = `${pct}%`;
+    bar.append(fill);
+    body.replaceChildren(
+      el('div', 'big-num', `${s.total.toFixed(2)} $`),
+      bar,
+      el('div', 'note', `Aylık tavan ${s.cap} $ · arama ${s.search.toFixed(2)} $${s.research ? ` · araştırma ${s.research.toFixed(2)} $` : ''}`),
+    );
+  }
+
+  async function bilgisayar(body) {
+    const s = await ctx.api('/api/pc');
+    const ago = s.seenAt ? (Date.now() - s.seenAt) / 1000 : null;
+    const on = s.paired && ago !== null && ago < 90;
+    const ul = el('ul', 'plain');
+    for (const l of s.log.slice(-4).reverse()) ul.append(el('li', l.ok ? '' : 'bad', `${l.t.slice(-5)} ${l.ok ? '✓' : '✗'} ${l.message}`));
+    body.replaceChildren(el('div', on ? 'pill ok' : 'pill', !s.paired ? 'Bağlı değil' : on ? 'Bağlı' : 'Çevrimdışı'), ul);
+  }
+
+  function notlar(body) {
+    const ta = el('textarea', 'notes');
+    ta.placeholder = 'Notlar bu cihazda kalır...';
+    ta.value = localStorage.getItem(NOTES) || '';
+    ta.addEventListener('input', () => localStorage.setItem(NOTES, ta.value));
+    body.append(ta);
+    return null;
+  }
+
+  async function arastirma(body) {
+    const { jobs = [] } = await ctx.api('/api/research');
+    if (!jobs.length) { body.replaceChildren(el('p', 'note', 'Henüz araştırma yok. "Nerv, ... araştır" de.')); return; }
+    const ul = el('ul', 'plain jobs');
+    for (const j of jobs.slice(0, 8)) {
+      const li = el('li');
+      li.append(el('span', `pill ${j.status === 'bitti' ? 'ok' : j.status === 'hata' ? 'bad' : ''}`, j.status), el('span', '', ` ${j.topic}`));
+      if (j.status === 'bitti') {
+        const b = el('button', 'link mini-btn', 'Oku');
+        b.addEventListener('click', () => ctx.openReport(j.id));
+        li.append(b);
+      }
+      ul.append(li);
+    }
+    body.replaceChildren(ul);
+  }
+
+  async function projeler(body) {
+    const { projects = [] } = await ctx.api('/api/projects');
+    if (!projects.length) { body.replaceChildren(el('p', 'note', 'Proje yok. "Nerv, X projesine şunu not et" de.')); return; }
+    const ul = el('ul', 'plain');
+    for (const p of projects) {
+      const li = el('li');
+      li.append(el('b', '', p.name), el('span', 'note', ` · ${p.notes} not${p.research ? `, ${p.research} araştırma` : ''}`));
+      if (p.last) li.append(el('div', 'note', p.last));
+      ul.append(li);
+    }
+    body.replaceChildren(ul);
+  }
+
+  function web(body, cfg, title) {
+    const open = el('button', 'link mini-btn', 'Pencerede aç');
+    open.addEventListener('click', () => ctx.openWindow(cfg.url));
+    title.textContent = (() => { try { return new URL(cfg.url).hostname.replace(/^www\./, ''); } catch { return 'Web'; } })();
+    title.after(open);
+    const note = el('p', 'note', 'Yükleniyor...');
+    body.append(note);
+    let alive = true;
+    ctx.api(`/api/frameable?url=${encodeURIComponent(cfg.url)}`).then((r) => {
+      if (!alive) return;
+      if (!r.ok) {
+        note.textContent = `${title.textContent} panel içinde açılmaya izin vermiyor. "Pencerede aç" ile ayrı pencerede açabilirsin.`;
+        return;
+      }
+      const f = el('iframe', 'web-frame');
+      f.src = cfg.url;
+      f.referrerPolicy = 'no-referrer';
+      f.setAttribute('sandbox', 'allow-scripts allow-same-origin allow-forms allow-popups');
+      body.replaceChildren(f);
+    }).catch((e) => { note.textContent = e.message; });
+    return () => { alive = false; };
+  }
+
+  function set(slot, type, url) {
+    if (!SLOTS.includes(slot) || !TYPES[type]) return false;
+    // Sohbet yalnizca bir panelde olabilir: once eskisini kaldir
+    if (type === 'sohbet') for (const s of SLOTS) if (s !== slot && layout[s].type === 'sohbet') { layout[s] = { type: 'bos' }; render(s); }
+    layout[slot] = type === 'web' ? { type, url } : { type };
+    save();
+    render(slot);
+    return true;
+  }
+
+  // Once sohbet olmayanlar, sonra sohbet (liste tek)
+  for (const slot of SLOTS) render(slot);
+
+  return {
+    set,
+    layout: () => ({ ...layout }),
+    refresh(type) { for (const s of SLOTS) if (!type || layout[s].type === type) render(s); },
+  };
+}
