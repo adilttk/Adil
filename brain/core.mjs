@@ -126,6 +126,13 @@ export function echoesReply(text, reply) {
   return a.filter(near).length / a.length >= 0.6;
 }
 
+/** "Sag ol", "tesekkurler", "tamam" gibi cevap gerektirmeyen kisa nezaket sozleri. */
+const SMALL_TALK = new Set(['sag', 'ol', 'olun', 'sagol', 'sagolun', 'tesekkur', 'tesekkurler', 'ederim', 'tamam', 'tamamdir', 'peki', 'oldu', 'anladim', 'eyvallah', 'super', 'guzel', 'harika', 'iyi', 'evet', 'okey', 'ok', 'hm', 'hmm', 'aynen', 'saba', 'sabah', 'adil', 'nerv', 'cok', 'de', 'da']);
+export function isSmallTalk(text) {
+  const w = words(text).map((x) => x.replace(/ğ/g, 'g').replace(/ü/g, 'u').replace(/ş/g, 's').replace(/ı/g, 'i').replace(/ö/g, 'o').replace(/ç/g, 'c'));
+  return w.length > 0 && w.length <= 4 && w.every((x) => SMALL_TALK.has(x));
+}
+
 export function isHallucination(text) {
   const t = (text || '').trim();
   if (t.length < 2) return true;
@@ -562,7 +569,8 @@ export async function handle(req, store) {
       if (isHallucination(text)) return json({ text: '', addressed: false });
       const lastReply = [...((await store.get('history')) || [])].reverse().find((m) => m.role === 'assistant')?.content;
       if (lastReply && !containsWake(text) && echoesReply(text, lastReply)) return json({ text: '', addressed: false, echo: true });
-      const addressed = active || containsWake(text);
+      // Cevaptan sonraki "Nerv"siz devam suresinde nezaket sozlerine (ya da yankiya benzeyen kisa parcalara) cevap verilmez
+      const addressed = containsWake(text) || (active && !isSmallTalk(text));
       const memory = await loadMemory(store);
       let reply = null;
       let actions = [];

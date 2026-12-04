@@ -82,3 +82,10 @@ test('"Nerv" cumlenin basinda, ortasinda ve sonunda yakalanir', () => {
     assert.equal(containsWake(t), false, t);
   }
 });
+
+import { isSmallTalk } from '../brain/core.mjs';
+
+test('Nerv demeden soylenen kisa nezaket sozune cevap verilmez', () => {
+  for (const t of ['Sağ ol, saba.', 'Teşekkürler.', 'Tamam', 'Çok sağ ol', 'Eyvallah', 'Teşekkür ederim.']) assert.equal(isSmallTalk(t), true, t);
+  for (const t of ['Yarın hava nasıl?', 'Peki dolar kaç oldu?', 'Tamam, şimdi YouTube aç', 'Saat kaç?']) assert.equal(isSmallTalk(t), false, t);
+});
