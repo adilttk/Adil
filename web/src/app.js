@@ -18,6 +18,7 @@ const store = {
 
 const ENROLL_SECONDS = 20; // tanitma icin gereken toplam konusma
 const MIN_VERIFY_SECONDS = 0.7; // bundan kisa parcalar guvenilir taninamaz
+const BARGE_MS = 450; // soz kesmek icin gereken kesintisiz konusma
 const FOLLOW_UP_MS = 30000; // cevaptan sonra "Nerv" demeden devam etme suresi
 const DEFAULT_THRESHOLD = 0.7;
 const MAX_AUTO_THRESHOLD = 0.75; // otomatik ayarlanan esik bundan yuksek olmasin (kisa komutlar tanitmadan zayif cikar)
@@ -34,6 +35,9 @@ const state = {
   profile: loadProfile(),
   threshold: Number(store.get('threshold')) || DEFAULT_THRESHOLD,
   journal: store.get('journal') !== '0',
+  bargeIn: store.get('bargeIn') !== '0', // Adil konusunca Nerv sussun
+  bargeTimer: 0,
+  barged: false,
   onlyMe: store.get('onlyMe') === '1', // kapaliyken herkesin sesi dinlenir (yine "Nerv" diye seslenmek gerekir)
   vad: null,
   speakerSession: null,
@@ -200,11 +204,24 @@ async function ensureEngine() {
     onSpeechStart: () => {
       setDiag({ heard: clock() });
       if (state.mode === 'listen' && !state.speaking) setOrb('hearing', 'Dinliyorum');
+      // Soz kesme: Nerv konusurken Adil en az BARGE_MS boyunca konusursa sus.
+      // Kisa sure sarti, hoparlorden mikrofona sizan kendi sesine karsi korumadir.
+      if (state.mode === 'listen' && state.speaking && state.bargeIn) {
+        clearTimeout(state.bargeTimer);
+        state.bargeTimer = setTimeout(() => {
+          if (!state.speaking) return;
+          state.barged = true;
+          speechSynthesis.cancel();
+          setOrb('hearing', 'Dinliyorum');
+        }, BARGE_MS);
+      }
     },
     onVADMisfire: () => {
+      clearTimeout(state.bargeTimer);
       if (state.mode === 'listen' && !state.speaking) setOrb('listening', listeningText());
     },
     onSpeechEnd: (audio) => {
+      clearTimeout(state.bargeTimer);
       // Sirayla isle: parcalar birbirine karismasin
       const copy = new Float32Array(audio);
       state.queue = state.queue.then(() => onSegment(copy)).catch((e) => console.error(e));
@@ -217,8 +234,9 @@ async function onSegment(audio) {
   const seconds = audio.length / SAMPLE_RATE;
   if (state.mode === 'enroll') return onEnrollSegment(audio, seconds);
   if (state.mode !== 'listen') return;
-  // Nerv konusurken ve hemen sonrasinda duyulanlar kendi sesi olabilir
-  if (state.speaking || Date.now() - state.speakingEndedAt < 500) return;
+  // Nerv konusurken ve hemen sonrasinda duyulanlar kendi sesi olabilir; soz kesildiyse bu parca Adil'indir
+  if (state.barged) state.barged = false;
+  else if (state.speaking || Date.now() - state.speakingEndedAt < 500) return;
   if (!state.onlyMe || !state.profile) return sendToBrain(audio);
   if (seconds < MIN_VERIFY_SECONDS) return setOrb('listening', listeningText());
 
@@ -571,6 +589,7 @@ function speak(text, { force = false } = {}) {
 
 $('open-settings').addEventListener('click', () => {
   $('set-journal').checked = state.journal;
+  $('set-barge').checked = state.bargeIn;
   $('set-onlyme').checked = state.onlyMe;
   $('set-threshold').value = String(state.threshold);
   $('set-threshold-val').textContent = state.threshold.toFixed(2);
@@ -580,6 +599,10 @@ $('close-settings').addEventListener('click', () => show('main'));
 $('set-journal').addEventListener('change', (e) => {
   state.journal = e.target.checked;
   store.set('journal', state.journal ? '1' : '0');
+});
+$('set-barge').addEventListener('change', (e) => {
+  state.bargeIn = e.target.checked;
+  store.set('bargeIn', state.bargeIn ? '1' : '0');
 });
 $('set-onlyme').addEventListener('change', (e) => {
   state.onlyMe = e.target.checked;
