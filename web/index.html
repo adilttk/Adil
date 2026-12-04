@@ -94,9 +94,18 @@
       <input type="checkbox" id="set-dark">
     </label>
     <label class="row">
-      <span>Konuşunca sus<small>Nerv konuşurken sen konuşmaya başlarsan hemen susar ve seni dinler.</small></span>
+      <span>Konuşunca sus<small>Nerv okurken sen konuşursan susar ve seni dinler. Yalnızca senin sesin keser; bunun için sesinin tanıtılmış olması gerekir. Tır, motor, televizyon ve Nerv'in kendi sesi kesmez. Yanlışlıkla kesilirse kaldığı yerden devam eder. <b id="set-barge-info"></b></small></span>
       <input type="checkbox" id="set-barge">
     </label>
+    <label class="row">
+      <span>Kesme hassasiyeti<small>Düşük: Nerv'i kesmek için yaklaşık 1 saniye net konuşman gerekir.</small></span>
+      <select id="set-barge-level">
+        <option value="dusuk">Düşük</option>
+        <option value="orta">Orta</option>
+        <option value="yuksek">Yüksek</option>
+      </select>
+    </label>
+    <button id="set-barge-enroll" hidden>Sesimi tanıt (Nerv'i yalnızca ben keseyim)</button>
     <label class="row">
       <span>Sadece benim sesimi dinle<small>Açıkken Nerv yalnızca senin sesini dinler, başkalarını cihazda atar. Kapalıyken herkesin sesini anlar ama yakındaki başka kişilerin konuşması da yazıya çevrilmek üzere buluta gider. Cevap vermesi için yine "Nerv" diye seslenmek gerekir.</small></span>
       <input type="checkbox" id="set-onlyme">

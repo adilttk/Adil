@@ -123,7 +123,20 @@ export function echoesReply(text, reply) {
   const b = words(reply);
   if (!a.length || !b.length) return false;
   const near = (w) => b.some((r) => r === w || (w.length >= 4 && r.length >= 4 && r.slice(0, 4) === w.slice(0, 4)));
-  return a.filter(near).length / a.length >= 0.6;
+  if (a.filter(near).length / a.length >= 0.6) return true;
+  // Bozuk ya da kismi yaziya dokulmus yanki: harf uclulerinin cogu son cevapta geciyorsa
+  if (a.length < 3) return false;
+  const tri = (s) => {
+    const t = ` ${s.join(' ')} `.replace(/ğ/g, 'g').replace(/ü/g, 'u').replace(/ş/g, 's').replace(/ı/g, 'i').replace(/ö/g, 'o').replace(/ç/g, 'c');
+    const out = new Set();
+    for (let i = 0; i + 3 <= t.length; i++) out.add(t.slice(i, i + 3));
+    return out;
+  };
+  const ta = tri(a);
+  const tb = tri(b);
+  let hit = 0;
+  for (const x of ta) if (tb.has(x)) hit++;
+  return hit / ta.size >= 0.6;
 }
 
 /** "Sag ol", "tesekkurler", "tamam" gibi cevap gerektirmeyen kisa nezaket sozleri. */

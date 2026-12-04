@@ -89,3 +89,39 @@ test('Nerv demeden soylenen kisa nezaket sozune cevap verilmez', () => {
   for (const t of ['Sağ ol, saba.', 'Teşekkürler.', 'Tamam', 'Çok sağ ol', 'Eyvallah', 'Teşekkür ederim.']) assert.equal(isSmallTalk(t), true, t);
   for (const t of ['Yarın hava nasıl?', 'Peki dolar kaç oldu?', 'Tamam, şimdi YouTube aç', 'Saat kaç?']) assert.equal(isSmallTalk(t), false, t);
 });
+
+import { bargeTracker, isLowRumble } from '../web/src/turns.js';
+
+test('soz kesme: kisa ya da zayif ses kesmez, uzun net konusma keser', () => {
+  const t = bargeTracker('dusuk');
+  for (let i = 0; i < 25; i++) assert.equal(t.push(0.85, 32), false); // orta olasilik (gurultu) yetmez
+  for (let i = 0; i < 20; i++) assert.equal(t.push(0.95, 32), false); // 640 ms yetmez
+  t.reset();
+  let fired = false;
+  for (let i = 0; i < 40 && !fired; i++) fired = t.push(0.95, 32);
+  assert.equal(fired, true);
+  const r = bargeTracker('dusuk');
+  for (let i = 0; i < 60; i++) assert.equal(r.push(0.97, 32, true), false); // ugultu kesmez
+  const y = bargeTracker('yuksek');
+  let f2 = false;
+  for (let i = 0; i < 17 && !f2; i++) f2 = y.push(0.7, 32);
+  assert.equal(f2, true);
+});
+
+test('alcak frekansli ugultu konusmadan ayrilir', () => {
+  const sine = (hz) => Float32Array.from({ length: 512 }, (_, i) => Math.sin((2 * Math.PI * hz * i) / 16000));
+  assert.equal(isLowRumble(sine(80)), true);
+  assert.equal(isLowRumble(sine(120)), true);
+  assert.equal(isLowRumble(sine(1000)), false);
+  const mix = Float32Array.from(sine(150), (v, i) => v + 0.6 * Math.sin((2 * Math.PI * 900 * i) / 16000));
+  assert.equal(isLowRumble(mix), false);
+});
+
+test('bozuk yazilmis yanki da yakalanir, yeni soru yakalanmaz', () => {
+  const reply = 'Bugün İstanbul’da hava parçalı bulutlu, en yüksek sıcaklık on iki derece.';
+  assert.equal(echoesReply('bugun istanbulda hava parcali bulutlu en yuksek sicaklik', reply), true);
+  assert.equal(echoesReply('İstanbul da hava parçalı bulut lu', reply), true);
+  assert.equal(echoesReply('Yarın Ankara’da kar yağacak mı', reply), false);
+  assert.equal(echoesReply('Peki yarın hava nasıl olacak', reply), false);
+  assert.equal(echoesReply('Saat kaç', 'Saat sabah altı on yedi.'), false);
+});
