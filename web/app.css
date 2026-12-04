@@ -52,3 +52,4 @@ blockquote { margin: 0; padding: 16px; background: var(--panel); border-left: 3p
 input[type=checkbox] { width: 26px; height: 26px; accent-color: var(--accent); flex: none; }
 input[type=range] { width: 100%; accent-color: var(--accent); }
 .note { color: var(--dim); font-size: 14px; }
+[hidden] { display: none !important; }
