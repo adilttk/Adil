@@ -399,21 +399,30 @@ const WEB_SEARCH = (maxUses) => ({
   user_location: { type: 'approximate', city: 'Istanbul', country: 'TR', timezone: 'Europe/Istanbul' },
 });
 
-async function replyWithClaude(store, config, system, messages, { search = false, maxUses = 2, maxTokens, keepLines = false, tier = 'hizli' } = {}) {
+async function replyWithClaude(store, config, system, messages, { search = false, maxUses = 2, maxTokens, keepLines = false, tier = 'hizli', onText = null } = {}) {
   const client = makeClaude(config.anthropicKey);
   const t = TIERS[tier] || TIERS.hizli;
   let msgs = messages;
   let response;
   // Arama uzun surerse API "pause_turn" ile durur; kaldigi yerden devam ettir.
   for (let round = 0; round < 3; round++) {
-    response = await client.messages.create({
+    const params = {
       model: tier === 'hizli' ? config.claudeModel || t.model : t.model,
       max_tokens: maxTokens || t.maxTokens,
       output_config: { effort: t.effort }, // hizli kademede dusunme kisa tutulur, sesli cevapta hiz onemli
       system,
       messages: msgs,
       ...(search ? { tools: [{ ...WEB_SEARCH(maxUses), type: t.search }] } : {}),
-    });
+    };
+    if (onText && client.messages.stream) {
+      // Akis: metin parcalari geldikce cumle cumle okunabilsin
+      const s = client.messages.stream(params);
+      s.on('text', (delta) => onText(delta));
+      response = await s.finalMessage();
+    } else {
+      response = await client.messages.create(params);
+      if (onText) for (const b of response.content) if (b.type === 'text') onText(b.text);
+    }
     await addSpend(store, usageCost(response.usage, t.price));
     if (response.stop_reason !== 'pause_turn') break;
     msgs = [...msgs, { role: 'assistant', content: response.content }];
@@ -675,11 +684,42 @@ export function dropVocative(reply) {
     .trim();
 }
 
+/**
+ * Modelden gelen metin parcalarini tam cumlelere boler ve ilettigi cumleleri hatirlar.
+ * Bir komut ("[[") basladiginda durur; komutlu kisim cevap bitince islenir.
+ */
+export function sentenceStream(emit) {
+  let buf = '';
+  let blocked = false;
+  let first = true;
+  const sent = [];
+  return {
+    sent,
+    /** Iletilmemis ham metin (komutlar dahil). */
+    rest: () => buf,
+    push(delta) {
+      buf += delta;
+      if (blocked) return;
+      for (;;) {
+        const lim = buf.indexOf('[');
+        const region = lim >= 0 ? buf.slice(0, lim) : buf;
+        const m = region.match(/^([\s\S]*?[.!?…]+)\s+/u);
+        if (!m) break;
+        buf = buf.slice(m[0].length);
+        let s = m[1].replace(/\s+/g, ' ').trim();
+        if (first) { s = dropVocative(s); first = false; }
+        if (s.length > 1) { sent.push(s); emit(s); }
+      }
+      if (buf.includes('[[')) blocked = true;
+    },
+  };
+}
+
 const SILENT_RE = /\[\[\s*SESS[İI]Z\s*\]\]/iu;
 
 /** Adil'in Nerv'e soyledigi bir cumleye cevap uretir ve hafizaya yazar. */
 
-async function converse(store, config, text, memory, screens = 1, { followUp = false } = {}) {
+async function converse(store, config, text, memory, screens = 1, { followUp = false, onSentence = null, onTier = null } = {}) {
   const { history, journal } = memory;
   let system = `${SYSTEM_PROMPT}\n\nŞu an: ${nowTR()} (Türkiye saati).\nAdil'in şu an kullandığı ekran sayısı: ${screens}.`;
   const recent = journal.slice(-JOURNAL_CONTEXT);
@@ -696,14 +736,25 @@ async function converse(store, config, text, memory, screens = 1, { followUp = f
   let tier = pickTier(text);
   // Butcenin %80'i gecildiyse pahali kademeler kapanir
   if (tier !== 'hizli' && (await getSpend(store)).total >= BUDGET.totalUsd * 0.8) tier = 'hizli';
+  onTier?.(plan.claude ? tier : 'ucretsiz');
   const t0 = Date.now();
+  let firstAt = 0;
+  // "Nerv"siz devam cumlelerinde akis yok: once [[SESSIZ]] olup olmadigi bilinmeli
+  const stream = onSentence && !followUp ? sentenceStream((s) => { if (!firstAt) firstAt = Date.now(); onSentence(s); }) : null;
   const raw = plan.claude
-    ? await replyWithClaude(store, config, system, messages, { search: plan.search, tier })
+    ? await replyWithClaude(store, config, system, messages, { search: plan.search, tier, onText: stream ? (d) => stream.push(d) : null })
     : await replyWithGroq(config, system, messages);
-  const timing = { model: Date.now() - t0, tier: plan.claude ? tier : 'ucretsiz' };
+  const timing = { model: Date.now() - t0, tier: plan.claude ? tier : 'ucretsiz', ...(firstAt ? { first: firstAt - t0 } : {}) };
   if (followUp && SILENT_RE.test(raw)) return { reply: null, actions: [], notice, silent: true, timing };
   const { text: spoken, actions: all } = extractActions(String(raw).replace(SILENT_RE, ''));
   let reply = dropVocative(spoken);
+  // Akisla okunan cumleler + kalan kisim: okunan metin cevapla birebir ayni kalsin
+  let rest = reply;
+  if (stream?.sent.length) {
+    const tail = extractActions(stream.rest().replace(SILENT_RE, '')).text;
+    rest = tail;
+    reply = [...stream.sent, tail].filter(Boolean).join(' ');
+  }
   const pc = all.filter((a) => a.type === 'pc');
   const actions = all.filter((a) => !['pc', 'research', 'note', 'drive'].includes(a.type));
   const drive = all.find((a) => a.type === 'drive');
@@ -712,6 +763,7 @@ async function converse(store, config, text, memory, screens = 1, { followUp = f
     try {
       const r = drive.do === 'oku' ? await readSpeech(store, summarize, drive.project) : await changesSpeech(store, summarize);
       reply = r.text;
+      rest = r.text;
       if (r.id) actions.push({ type: 'report', source: 'drive', id: r.id });
     } catch (e) {
       if (!(e instanceof DriveError)) throw e;
@@ -730,7 +782,7 @@ async function converse(store, config, text, memory, screens = 1, { followUp = f
   const note = all.filter((a) => ['open', 'close', 'pc'].includes(a.type)).map((a) => (a.type === 'open' ? `[[AC adres=${a.url} ekran=${a.screen} yer=${a.place}]]` : a.type === 'close' ? `[[KAPAT ekran=${a.screen === 'all' ? 'hepsi' : a.screen}]]` : `(bilgisayara gönderildi: ${a.do} ${a.name || a.path || a.url || a.dir || a.key || a.place || ''})`)).join(' ');
   const next = [...history, { role: 'user', content: text, t: stamp() }, { role: 'assistant', content: note ? `${reply} ${note}` : reply, t: stamp() }];
   await store.set('history', next.slice(-HISTORY_TURNS));
-  return { reply, actions, notice, timing };
+  return { reply, rest, actions, notice, timing };
 }
 
 // ---- Gunluk gundem --------------------------------------------------------
@@ -794,6 +846,49 @@ const AGENDA_VERB_RE = /(oku|s[öo]yle|neler|ne var|nedir|anlat|listele|s[ıi]ra
 
 function agendaSpeech(agenda) {
   return `Bugünün gündemi. ${agenda.items.map((it, i) => `${i + 1}. ${it.text}`).join(' ')}`;
+}
+
+// ---- Ses parcasi ---------------------------------------------------------
+
+/**
+ * Ses parcasini yaziya cevirir; Nerv'e seslenildiyse cevap uretir.
+ * send verilirse ara olaylar (duyulan metin, cumleler) akisla gonderilir.
+ */
+async function hear(store, config, wav, { active, screens, keep }, send = null) {
+  const tStt = Date.now();
+  const text = await transcribe(config, wav);
+  const timing = { stt: Date.now() - tStt };
+  if (isHallucination(text)) return { text: '', addressed: false, timing };
+  const lastReply = [...((await store.get('history')) || [])].reverse().find((m) => m.role === 'assistant')?.content;
+  if (lastReply && !containsWake(text) && echoesReply(text, lastReply)) return { text: '', addressed: false, echo: true, timing };
+  // Cevaptan sonraki "Nerv"siz devam suresinde nezaket sozlerine (ya da yankiya benzeyen kisa parcalara) cevap verilmez
+  const wake = containsWake(text);
+  let addressed = wake || (active && !isSmallTalk(text));
+  send?.({ type: 'heard', text, addressed, wake, timing: { ...timing } });
+  const memory = await loadMemory(store);
+  let reply = null;
+  let actions = [];
+  let notice = null;
+  let rest = null;
+  if (addressed && AGENDA_ASK_RE.test(text) && AGENDA_VERB_RE.test(text)) {
+    const agenda = await getAgenda(store, config).catch((e) => ({ error: e.message }));
+    reply = agenda.items ? agendaSpeech(agenda) : agenda.pending ? 'Gündem hazırlanıyor, bir dakika sonra tekrar sor.' : agenda.error;
+    rest = reply;
+  } else if (addressed) {
+    let silent;
+    let t;
+    ({ reply, rest, actions, notice, silent, timing: t } = await converse(store, config, text, memory, screens, {
+      followUp: !wake,
+      onSentence: send ? (s) => send({ type: 'say', text: s }) : null,
+      onTier: send ? (tier) => send({ type: 'tier', tier }) : null,
+    }));
+    Object.assign(timing, t);
+    if (silent) addressed = false; // Nerv'e soylenmemis: cevap yok, gunluge yazilir
+  }
+  if (!addressed && keep) {
+    await store.set('journal', [...memory.journal, { t: stamp(), text }].slice(-JOURNAL_LINES));
+  }
+  return { text, addressed, reply, rest, actions, notice, timing };
 }
 
 // ---- Uc noktalar ---------------------------------------------------------
@@ -885,36 +980,29 @@ export async function handle(req, store) {
       const wav = new Uint8Array(await req.arrayBuffer());
       if (wav.length < 2000) return json({ text: '', addressed: false });
       if (wav.length > 4_000_000) return json({ error: 'Ses parçası çok uzun.' }, 413);
-      const active = url.searchParams.get('active') === '1';
-      const screens = Math.min(9, Math.max(1, Number(url.searchParams.get('screens')) || 1));
-      const keep = url.searchParams.get('journal') !== '0';
-      const tStt = Date.now();
-      const text = await transcribe(config, wav);
-      const timing = { stt: Date.now() - tStt };
-      if (isHallucination(text)) return json({ text: '', addressed: false });
-      const lastReply = [...((await store.get('history')) || [])].reverse().find((m) => m.role === 'assistant')?.content;
-      if (lastReply && !containsWake(text) && echoesReply(text, lastReply)) return json({ text: '', addressed: false, echo: true });
-      // Cevaptan sonraki "Nerv"siz devam suresinde nezaket sozlerine (ya da yankiya benzeyen kisa parcalara) cevap verilmez
-      const wake = containsWake(text);
-      let addressed = wake || (active && !isSmallTalk(text));
-      const memory = await loadMemory(store);
-      let reply = null;
-      let actions = [];
-      let notice = null;
-      if (addressed && AGENDA_ASK_RE.test(text) && AGENDA_VERB_RE.test(text)) {
-        const agenda = await getAgenda(store, config).catch((e) => ({ error: e.message }));
-        reply = agenda.items ? agendaSpeech(agenda) : agenda.pending ? 'Gündem hazırlanıyor, bir dakika sonra tekrar sor.' : agenda.error;
-      } else if (addressed) {
-        let silent;
-        let t;
-        ({ reply, actions, notice, silent, timing: t } = await converse(store, config, text, memory, screens, { followUp: !wake }));
-        Object.assign(timing, t);
-        if (silent) addressed = false; // Nerv'e soylenmemis: cevap yok, gunluge yazilir
-      }
-      if (!addressed && keep) {
-        await store.set('journal', [...memory.journal, { t: stamp(), text }].slice(-JOURNAL_LINES));
-      }
-      return json({ text, addressed, reply, actions, notice, timing });
+      const opts = {
+        active: url.searchParams.get('active') === '1',
+        screens: Math.min(9, Math.max(1, Number(url.searchParams.get('screens')) || 1)),
+        keep: url.searchParams.get('journal') !== '0',
+      };
+      if (!/ndjson/.test(req.headers.get('accept') || '')) return json(await hear(store, config, wav, opts));
+      // Akis: once duyulan metin, sonra cevap cumle cumle, en sonda kalan her sey
+      const { readable, writable } = new TransformStream();
+      const w = writable.getWriter();
+      const enc = new TextEncoder();
+      const send = (o) => w.write(enc.encode(`${JSON.stringify(o)}\n`)).catch(() => {});
+      (async () => {
+        try {
+          const out = await hear(store, config, wav, opts, send);
+          await send({ type: 'done', ...out });
+        } catch (e) {
+          const r = errorResponse(e);
+          await send({ type: 'error', status: r.status, ...(await r.json()) });
+        } finally {
+          await w.close().catch(() => {});
+        }
+      })();
+      return new Response(readable, { headers: { 'content-type': 'application/x-ndjson; charset=utf-8', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' } });
     }
 
     // Yazi ile konusma: Siri kisayolu ve ileride baska cihazlar icin.
@@ -1029,6 +1117,12 @@ export async function handle(req, store) {
 
     return json({ error: 'Bulunamadı.' }, 404);
   } catch (e) {
+    return errorResponse(e);
+  }
+}
+
+function errorResponse(e) {
+  {
     if (e instanceof UpstreamError && e.status === 429) return json({ error: 'Ücretsiz kullanım sınırına takıldık, biraz sonra tekrar dene.' }, 429);
     if (e instanceof UpstreamError && (e.status === 401 || e.status === 403)) return json({ error: 'Groq anahtarı çalışmıyor. Ayarlardan yeniden kurulum gerekebilir.' }, 502);
     if (e instanceof UpstreamError) return json({ error: 'Groq servisi (konuşmayı yazıya çeviren) hata verdi.', detail: e.message.slice(0, 200) }, 502);

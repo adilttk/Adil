@@ -22,6 +22,9 @@ const store = {
 const ENROLL_SECONDS = 20; // tanitma icin gereken toplam konusma
 const MIN_VERIFY_SECONDS = 0.7; // bundan kisa parcalar guvenilir taninamaz
 const API_TIMEOUT_MS = 35000; // web aramali cevaplar 10-20 sn surebilir
+const STREAM_TIMEOUT_MS = 120000; // derin dusunme (en guclu model) daha uzun surebilir; cumleler geldikce okunur
+const VAD_REDEMPTION_MS = 900; // konusma bittikten sonra bu kadar sessizlik beklenir (algilama gecikmesi)
+const THINK_SAY_MS = 3000; // cevabin ilk cumlesi bu kadar gecikirse "Dusunuyorum" denir
 const FOLLOW_UP_MS = 30000; // cevaptan sonra "Nerv" demeden devam etme suresi
 const DEFAULT_THRESHOLD = 0.7;
 const MAX_AUTO_THRESHOLD = 0.75; // otomatik ayarlanan esik bundan yuksek olmasin (kisa komutlar tanitmadan zayif cikar)
@@ -170,6 +173,13 @@ async function api(path, options = {}) {
     err.status = 0;
     throw err;
   }
+  if (options.onEvent && res.ok && /ndjson/.test(res.headers.get('content-type') || '') && res.body) {
+    try {
+      return await readEvents(res, options.onEvent);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
   const data = await res.json().catch(() => ({}));
   clearTimeout(timer);
   if (!res.ok) {
@@ -179,6 +189,49 @@ async function api(path, options = {}) {
     throw err;
   }
   return data;
+}
+
+/** Satir satir JSON olaylarini okur; "done" ile biten sonucu dondurur. */
+async function readEvents(res, onEvent) {
+  const reader = res.body.getReader();
+  const dec = new TextDecoder();
+  let buf = '';
+  let final = null;
+  const handle = (line) => {
+    if (!line.trim()) return;
+    const ev = JSON.parse(line);
+    if (ev.type === 'error') {
+      const err = new Error(ev.detail ? `${ev.error} Ayrıntı: ${ev.detail}` : ev.error || 'Sunucu hatası.');
+      err.status = ev.status || 500;
+      throw err;
+    }
+    if (ev.type === 'done') final = ev;
+    else onEvent(ev);
+  };
+  for (;;) {
+    let chunk;
+    try {
+      chunk = await reader.read();
+    } catch (e) {
+      const err = new Error(e?.name === 'AbortError' ? 'Beyin zamanında cevap vermedi, tekrar söyle.' : 'Bağlantı koptu, tekrar söyle.');
+      err.status = 0;
+      throw err;
+    }
+    if (chunk.done) break;
+    buf += dec.decode(chunk.value, { stream: true });
+    let i;
+    while ((i = buf.indexOf('\n')) >= 0) {
+      handle(buf.slice(0, i));
+      buf = buf.slice(i + 1);
+    }
+  }
+  handle(buf);
+  if (!final) {
+    const err = new Error('Cevap yarım kaldı, tekrar söyle.');
+    err.status = 0;
+    throw err;
+  }
+  return final;
 }
 
 // ---- Giris ve kurulum ----------------------------------------------------
@@ -284,7 +337,7 @@ async function ensureEngine() {
     startOnLoad: false,
     positiveSpeechThreshold: 0.5,
     negativeSpeechThreshold: 0.35,
-    redemptionMs: 900,
+    redemptionMs: VAD_REDEMPTION_MS,
     preSpeechPadMs: 300,
     minSpeechMs: 300,
     ortConfig: (o) => { ort = o; o.env.wasm.numThreads = 1; },
@@ -401,46 +454,101 @@ async function onSegment(audio) {
   await sendToBrain(audio);
 }
 
-/** Adil'in sesi oldugu kesinlesen parcayi buluta gonderir, cevabi okur. */
+/** Adil'in sesi oldugu kesinlesen parcayi buluta gonderir; cevabi geldikce cumle cumle okur. */
 async function sendToBrain(audio) {
   setOrb('mine', 'Seni duydum');
   setDiag({ sent: `${clock()} gönderiliyor...` });
   setOrb('thinking', 'Düşünüyorum...');
   const active = Date.now() < state.activeUntil;
+  const t0 = performance.now();
+  const lap = { detect: VAD_REDEMPTION_MS };
+  let talk = null;
+  let heardEv = null;
+  let thinkTimer = null;
+  const speakPart = (text) => {
+    if (!talk) {
+      talk = startTalk({ onFirstAudio: () => { lap.audio = performance.now() - (lap.firstAt || t0); showLap(lap); } });
+    }
+    talk.add(text);
+  };
   let result;
   try {
     result = await api(`/api/hear?active=${active ? 1 : 0}&journal=${state.journal ? 1 : 0}&screens=${screenList().length}`, {
       method: 'POST',
-      headers: { 'content-type': 'audio/wav' },
+      headers: { 'content-type': 'audio/wav', accept: 'application/x-ndjson' },
       body: encodeWav(audio, SAMPLE_RATE),
+      timeoutMs: STREAM_TIMEOUT_MS,
+      onEvent: (ev) => {
+        if (ev.type === 'heard') {
+          heardEv = ev;
+          lap.upload = Math.max(0, performance.now() - t0 - (ev.timing?.stt || 0));
+          lap.stt = ev.timing?.stt;
+          lap.heardAt = performance.now();
+          if (ev.addressed && ev.wake) {
+            state.interrupted = null;
+            log('me', ev.text);
+            // Cevap gecikirse sessiz kalma: kisa bir "dusunuyorum"
+            thinkTimer = setTimeout(() => { if (!lap.firstAt) speakPart('Düşünüyorum.'); }, THINK_SAY_MS);
+          }
+        } else if (ev.type === 'tier') {
+          lap.tier = ev.tier;
+          if (ev.tier === 'derin' && heardEv?.wake) { clearTimeout(thinkTimer); speakPart('Derin düşünüyorum, biraz sürebilir.'); }
+        } else if (ev.type === 'say') {
+          if (!lap.firstAt) { lap.firstAt = performance.now(); lap.first = lap.firstAt - (lap.heardAt || t0); }
+          clearTimeout(thinkTimer);
+          speakPart(ev.text);
+        }
+      },
     });
   } catch (err) {
+    clearTimeout(thinkTimer);
+    talk?.end();
     log('err', err.message);
     setDiag({ sent: `${clock()} hata` });
     if (err.status === 401) { stop(); store.del('pass'); showAuth('login'); return; }
     resumeIfFalseAlarm();
     return flash('Bir hata oldu, aşağıdaki kırmızı yazıya bak');
   }
+  clearTimeout(thinkTimer);
+  lap.total = performance.now() - t0;
+  lap.model = result.timing?.model;
+  lap.tier = result.timing?.tier || lap.tier;
+  if (lap.stt === undefined) lap.stt = result.timing?.stt;
+  showLap(lap);
   setDiag({ sent: `${clock()} ${!result.text ? 'boş' : result.addressed ? 'cevaplandı' : '"Nerv" denmedi'}` });
   if (!result.text) {
+    talk?.end();
     if (state.interrupted) return resumeIfFalseAlarm();
     return flash('Ses geldi ama sözleri anlaşılamadı, tekrar söyle');
   }
   if (!result.addressed) {
+    talk?.end();
     log('note', result.text);
     if (state.interrupted) return resumeIfFalseAlarm();
     return flash('Duydum. Cevap vermem için "Nerv" diye başla');
   }
   state.interrupted = null;
-  log('me', result.text);
+  if (!heardEv?.wake) log('me', result.text);
   if (result.notice) log('note', result.notice);
   if (result.actions?.length) runActions(result.actions);
   if (result.reply) {
     log('nerv', result.reply);
-    await speak(result.reply);
-    state.activeUntil = Date.now() + FOLLOW_UP_MS;
+    const rest = result.rest ?? result.reply;
+    if (rest) speakPart(rest);
+  }
+  if (talk) {
+    talk.end();
+    await talk.done;
+    if (result.reply) state.activeUntil = Date.now() + FOLLOW_UP_MS;
   }
   setOrb('listening', listeningText());
+}
+
+/** Son cevabin asama sureleri (durum satirinda). */
+function showLap(l) {
+  const sec = (ms) => (ms === undefined || ms === null ? '-' : `${(ms / 1000).toFixed(1)} sn`);
+  const tier = { hizli: 'hızlı', dusun: 'düşünen', derin: 'derin', ucretsiz: 'ücretsiz' }[l.tier] || '';
+  $('lap').textContent = `Son cevap · algılama ${sec(l.detect)} · yükleme ${sec(l.upload)} · yazıya çevirme ${sec(l.stt)} · model ${l.first !== undefined ? `ilk cümle ${sec(l.first)}, ` : ''}${sec(l.model)}${tier ? ` (${tier})` : ''} · ses ${sec(l.audio)} · toplam ${sec(l.total)}`;
 }
 
 $('its-me').addEventListener('click', async () => {
@@ -745,9 +853,15 @@ function unlockSpeech() {
   mouth.unlock();
 }
 
-function speak(text, { force = false } = {}) {
+let talkGen = 0;
+/**
+ * Bir konusma baslatir: cumleler geldikce eklenir (akis), sirayla okunur.
+ * Yeni konusma, susturma ya da Adil'in sozu kesmesi eskisini durdurur.
+ */
+function startTalk({ force = false, onFirstAudio = null } = {}) {
   mouth.cancel();
-  const parts = splitSentences(text);
+  const my = ++talkGen;
+  const parts = [];
   state.speechParts = parts;
   state.speechIdx = 0;
   state.barge?.reset();
@@ -755,19 +869,46 @@ function speak(text, { force = false } = {}) {
   state.speakingSince = Date.now();
   setDiag({ mic: micText() });
   setOrb('speaking', 'Konuşuyorum');
-  return (async () => {
-    for (let i = 0; i < parts.length; i++) {
+  let ended = false;
+  let wake = null;
+  const done = (async () => {
+    let i = 0;
+    for (;;) {
+      if (my !== talkGen) return;
+      if (i >= parts.length) {
+        if (ended) break;
+        await new Promise((r) => { wake = r; });
+        continue;
+      }
       if (!force && state.mode !== 'listen') break;
       state.speechIdx = i + 1;
       mouth.prefetch(parts[i + 1]); // sonraki cumle bu okunurken hazirlansin
-      const r = await mouth.say(parts[i]);
-      if (r === 'cancelled') break;
+      if (i === 0 && onFirstAudio) mouth.onStart(onFirstAudio);
+      const started = mouth.say(parts[i++]);
+      if ((await started) === 'cancelled') break;
     }
+    if (my !== talkGen) return;
     state.speaking = false;
     state.speakingEndedAt = Date.now();
     setDiag({ mic: micText() });
     setTimeout(() => setDiag({ mic: micText() }), 1100);
   })();
+  return {
+    add(text) {
+      for (const p of splitSentences(text)) parts.push(p);
+      mouth.prefetch(parts[0]);
+      wake?.();
+    },
+    end() { ended = true; wake?.(); },
+    done,
+  };
+}
+
+function speak(text, { force = false } = {}) {
+  const t = startTalk({ force });
+  t.add(text);
+  t.end();
+  return t.done;
 }
 
 /** Ayarlar: ses kaynagi, ses secimi ve hiz. */
@@ -1066,3 +1207,6 @@ $('set-logout').addEventListener('click', () => {
 });
 
 boot();
+
+// Yerel gelistirmede mikrofonsuz deneme icin (yalnizca localhost)
+if (location.hostname === 'localhost') window.__nerv = { sendToBrain, speak, mouth, state };

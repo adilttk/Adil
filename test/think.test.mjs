@@ -46,3 +46,54 @@ test('kademe dogru modele, dogru fiyatla gider; butce azalinca hizliya iner', as
   assert.equal(calls[3].model, 'claude-haiku-5-5');
   assert.equal(r.timing.tier, 'hizli');
 });
+
+test('akisli cevap: once duyulan metin, sonra cumle cumle, komutlar sonda', async () => {
+  const { sentenceStream } = await import('../brain/core.mjs');
+  const got = [];
+  const s = sentenceStream((x) => got.push(x));
+  for (const d of ['Adil, dolar ', 'bugün 34,5 lira. Euro', ' 37 lira! Yükseliş', ' sürüyor. [[PANEL yer=sag ', 'icerik=doviz]]']) s.push(d);
+  assert.deepEqual(got, ['Dolar bugün 34,5 lira.', 'Euro 37 lira!', 'Yükseliş sürüyor.']);
+  assert.match(s.rest(), /^\[\[PANEL/);
+
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async (url) => {
+    if (String(url).endsWith('/models')) return Response.json({ data: [{ id: 'whisper-large-v3-turbo' }] });
+    if (String(url).endsWith('/audio/transcriptions')) return Response.json({ text: 'Nerv hangisi daha mantıklı, kira mı ev mi?' });
+    throw new Error(`beklenmeyen ${url}`);
+  };
+  setClaudeFactory(() => ({
+    messages: {
+      create: async () => { throw new Error('akis kullanilmali'); },
+      stream: () => {
+        const handlers = [];
+        return {
+          on: (ev, fn) => { if (ev === 'text') handlers.push(fn); },
+          finalMessage: async () => {
+            const parts = ['Ev almak daha mantıklı. ', 'Çünkü kira artışı ', 'yüzde 60. Sağ panele ', 'koydum. [[PANEL yer=sag icerik=doviz]]'];
+            for (const p of parts) handlers.forEach((h) => h(p));
+            return { stop_reason: 'end_turn', usage: { input_tokens: 100, output_tokens: 50 }, content: [{ type: 'text', text: parts.join('') }] };
+          },
+        };
+      },
+    },
+  }));
+  try {
+    const store = makeStore();
+    const res = await handle(new Request('http://x/api/hear', { method: 'POST', headers: { authorization: `Bearer ${PASS}`, accept: 'application/x-ndjson' }, body: new Uint8Array(5000) }), store);
+    assert.match(res.headers.get('content-type'), /ndjson/);
+    const lines = (await res.text()).trim().split('\n').map((l) => JSON.parse(l));
+    assert.deepEqual(lines.map((l) => l.type), ['heard', 'tier', 'say', 'say', 'say', 'done']);
+    assert.equal(lines[0].text, 'Nerv hangisi daha mantıklı, kira mı ev mi?');
+    assert.equal(lines[1].tier, 'dusun');
+    assert.equal(lines[2].text, 'Ev almak daha mantıklı.');
+    assert.equal(lines[3].text, 'Çünkü kira artışı yüzde 60.');
+    assert.equal(lines[4].text, 'Sağ panele koydum.');
+    const done = lines[5];
+    assert.equal(done.reply, 'Ev almak daha mantıklı. Çünkü kira artışı yüzde 60. Sağ panele koydum.');
+    assert.equal(done.rest, '', 'hepsi akisla okundu');
+    assert.deepEqual(done.actions, [{ type: 'panel', slot: 'sag', content: 'doviz' }]);
+    assert.ok(done.timing.stt >= 0 && done.timing.model >= 0 && done.timing.first >= 0);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});

@@ -24,7 +24,9 @@ createServer(async (req, res) => {
     const request = new Request(url, { method: req.method, headers: req.headers, body: ['GET', 'HEAD'].includes(req.method) ? undefined : body });
     const response = await handle(request, store);
     res.writeHead(response.status, Object.fromEntries(response.headers));
-    return res.end(Buffer.from(await response.arrayBuffer()));
+    // Akisli cevaplar (NDJSON) parca parca iletilir
+    if (response.body) for await (const chunk of response.body) res.write(chunk);
+    return res.end();
   }
   const path = normalize(url.pathname === '/' ? '/index.html' : url.pathname).replace(/^(\.\.[/\\])+/, '');
   try {

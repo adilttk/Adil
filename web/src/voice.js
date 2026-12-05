@@ -47,6 +47,8 @@ export function createMouth(deps) {
   let backoffUntil = 0;
   let token = 0; // cancel() her cagrildiginda artar
   let device = null;
+  let startCb = null; // bir sonraki gercek ses baslangicinda bir kez cagrilir
+  const fireStart = () => { const f = startCb; startCb = null; f?.(); };
 
   const hasSynth = typeof speechSynthesis !== 'undefined';
   function pickDevice() {
@@ -96,6 +98,7 @@ export function createMouth(deps) {
         const dur = Number.isFinite(audio.duration) ? audio.duration * 1000 / (audio.playbackRate || 1) : 15000;
         if (Date.now() - started > dur + 2500) finish('done');
       }, 250);
+      audio.onplaying = fireStart;
       audio.onended = () => finish('done');
       audio.onerror = () => finish('error');
       audio.onpause = () => { if (my !== token || audio.ended) finish(my !== token ? 'cancelled' : 'done'); };
@@ -119,6 +122,7 @@ export function createMouth(deps) {
       // iOS bitis olayini gondermezse dinleme takili kalmasin
       const guard = setTimeout(() => end('done'), Math.min(15000, 3000 + text.length * 100));
       const end = (r) => { if (finished) return; finished = true; clearTimeout(guard); resolve(my !== token ? 'cancelled' : r); };
+      u.onstart = fireStart;
       u.onend = () => end('done');
       u.onerror = (ev) => {
         if (ev?.error && ev.error !== 'interrupted' && ev.error !== 'canceled') deps.log('err', `Sesli okuma çalışmadı (${ev.error}). Telefonun sessiz tuşunu ve ses düzeyini kontrol et.`);
@@ -176,6 +180,8 @@ export function createMouth(deps) {
       }
       return speakDevice(text, my);
     },
+    /** Bir sonraki cumlenin sesi gercekten basladiginda (gecikme olcumu icin). */
+    onStart(fn) { startCb = fn; },
     cancel() {
       token += 1;
       if (audio) { try { audio.pause(); audio.removeAttribute('src'); audio.load(); } catch { /* yok */ } }
