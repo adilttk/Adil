@@ -137,8 +137,14 @@
       <button id="set-screens">Ekranlarımı tanı</button>
     </div>
     <div class="col">
-      <span>Ses testi<small>Nerv'in sesini duymuyorsan dokun. Duymazsan telefonun yan tarafındaki sessiz tuşunu kapat ve ses düzeyini aç. <b id="set-voice-info"></b></small></span>
-      <button id="set-voice-test">Sesi dene</button>
+      <span>Nerv'in sesi<small>Doğal, insan gibi ses için Azure ya da Google anahtarı gir (adımlar: nerv klasöründe SES-KURULUM.md). Anahtar yalnızca Nerv sunucusunda saklanır, burada bir daha gösterilmez. Kota dolarsa ya da hata olursa Nerv kendiliğinden cihaz sesine geçer. Anahtar yoksa cihazın en doğal Türkçe sesi kullanılır; iPhone'da daha iyisi için: Ayarlar › Erişilebilirlik › Seslendirilen İçerik › Sesler › Türkçe › "Gelişmiş" sesi indir. Hiç duymuyorsan sessiz tuşunu kapat. <b id="set-tts-info"></b></small></span>
+      <label>Kaynak<select id="set-tts-provider"><option value="cihaz">Cihaz sesi (ücretsiz)</option><option value="azure">Microsoft Azure (doğal ses)</option><option value="google">Google Cloud (doğal ses)</option></select></label>
+      <label id="set-tts-key-wrap">Anahtar<input id="set-tts-key" type="password" autocomplete="off" placeholder="Kayıtlıysa boş bırak"></label>
+      <label id="set-tts-region-wrap">Bölge (Azure kaynağının bölgesi)<input id="set-tts-region" type="text" autocomplete="off" spellcheck="false" placeholder="westeurope"></label>
+      <label>Ses<select id="set-tts-voice"></select></label>
+      <label>Hız <b id="set-rate-val"></b><input id="set-rate" type="range" min="0.8" max="1.4" step="0.05"></label>
+      <button id="set-tts-save">Kaydet</button>
+      <button id="set-voice-test" class="primary">Dinle</button>
     </div>
     <div class="col">
       <span>Bilgisayar yardımcısı<small>Bilgisayarına kurulan küçük program; Nerv'in program, klasör ve site açmasını, pencere taşımasını, sesi ve müziği ayarlamasını, ekranı kilitlemesini sağlar. Dosya silme, komut çalıştırma, yazı yazma kapalıdır. Kurulum: nerv klasöründeki desktop/kur.bat dosyasına çift tıkla. <b id="set-pc-info"></b></small></span>

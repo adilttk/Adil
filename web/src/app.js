@@ -10,6 +10,7 @@ import { embed, cosine, meanProfile, l2norm, SAMPLE_RATE } from './speaker.js';
 import { encodeWav } from './wav.js';
 import { isOwnVoice, bargeTracker, isLowRumble } from './turns.js';
 import { initPanels, slotFrom, TYPES } from './panels.js';
+import { createMouth, splitSentences } from './voice.js';
 
 const $ = (id) => document.getElementById(id);
 const store = {
@@ -239,6 +240,7 @@ $('auth-form').addEventListener('submit', async (e) => {
 });
 
 function afterAuth() {
+  loadTts();
   if (state.onlyMe && !state.profile) return show('enroll');
   show('main');
   if (!panels) {
@@ -338,7 +340,7 @@ async function checkBarge() {
     if (score >= state.threshold - 0.03 && state.speaking) {
       state.barged = true;
       state.interrupted = state.speechParts ? state.speechParts.slice(Math.max(0, state.speechIdx - 1)) : null;
-      speechSynthesis.cancel();
+      mouth.cancel();
       setOrb('hearing', 'Dinliyorum');
     } else {
       state.barge?.reset(); // Adil degil (Nerv'in kendi sesi ya da gurultu): okumaya devam
@@ -360,7 +362,7 @@ function resumeIfFalseAlarm() {
 /** Kullanici dokunarak ya da tusla susturur; devam edilmez. */
 function hush() {
   state.interrupted = null;
-  try { speechSynthesis.cancel(); } catch { /* yok */ }
+  mouth.cancel();
 }
 
 async function onSegment(audio) {
@@ -478,7 +480,7 @@ setInterval(() => {
   const s = $('orb').dataset.state;
   const age = Date.now() - state.orbSince;
   if (state.speaking && Date.now() - state.speakingSince > 90000) {
-    try { speechSynthesis.cancel(); } catch { /* yok */ }
+    mouth.cancel();
     state.speaking = false;
     state.speakingEndedAt = Date.now();
     setOrb('listening', listeningText());
@@ -597,7 +599,7 @@ function stop() {
   state.activeUntil = 0;
   state.vad?.pause();
   setDiag({ mic: 'kapalı' });
-  speechSynthesis?.cancel();
+  mouth.cancel();
   state.wakeLock?.release?.().catch(() => {});
   state.wakeLock = null;
   setOrb('off', 'Durduruldu. Başlatmak için dokun');
@@ -707,25 +709,26 @@ function runActions(actions) {
 
 $('set-screens').addEventListener('click', () => loadScreens());
 
-$('set-voice-test').addEventListener('click', () => {
-  unlockSpeech();
-  pickVoice();
-  const n = 'speechSynthesis' in window ? speechSynthesis.getVoices().length : 0;
-  $('set-voice-info').textContent = voice ? `Ses: ${voice.name}` : `Türkçe ses bulunamadı (${n} ses var), varsayılan ses kullanılacak.`;
-  speak('Merhaba Adil, sesimi duyuyor musun?', { force: true });
-});
-
 // ---- Konusma (agiz) ------------------------------------------------------
 
-let voice = null;
-function pickVoice() {
-  const voices = speechSynthesis.getVoices().filter((v) => v.lang && v.lang.toLowerCase().replace('_', '-').startsWith('tr'));
-  // Turkce ses yoksa voice bos kalir; lang='tr-TR' ile tarayicinin varsayilani kullanilir
-  voice = voices.find((v) => /premium|enhanced|gelişmiş/i.test(v.name)) || voices[0] || null;
-}
-if ('speechSynthesis' in window) {
-  pickVoice();
-  speechSynthesis.addEventListener?.('voiceschanged', pickVoice);
+const mouth = createMouth({
+  fetchTts: (text, voice) => fetch('/api/tts', {
+    method: 'POST',
+    headers: { authorization: `Bearer ${state.password}`, 'content-type': 'application/json' },
+    body: JSON.stringify({ text, voice }),
+  }),
+  log,
+  onFallback: (msg) => { $('set-tts-info') && ($('set-tts-info').textContent = `Doğal ses kullanılamadı, cihaz sesine geçildi: ${msg}`); },
+});
+mouth.configure({ rate: Number(store.get('rate')) || 1, deviceVoice: store.get('deviceVoice') || '' });
+
+/** Sunucudaki dogal ses ayarini okur. */
+let ttsInfo = null;
+async function loadTts() {
+  try {
+    ttsInfo = await api('/api/tts');
+    mouth.configure({ cloud: ttsInfo.provider !== 'cihaz' && ttsInfo.hasKey, voice: ttsInfo.voice });
+  } catch { /* cihaz sesi kalir */ }
 }
 
 /** iPhone: mikrofon acikken de sesin hoparlorden cikmasi icin ses oturumunu ayarla. */
@@ -736,30 +739,15 @@ function setAudioSession() {
   try { if (navigator.audioSession) navigator.audioSession.type = 'play-and-record'; } catch { /* desteklenmiyor */ }
 }
 
-/** iOS, ilk konusmayi dokunma aninda ister; kisa gercek bir sozcukle kilidi acar. */
+/** iOS sesi yalnizca dokunus aninda acar: audio ogesinin ve konusma motorunun kilidini ac. */
 function unlockSpeech() {
-  if (!('speechSynthesis' in window)) return;
   setAudioSession();
-  pickVoice();
-  try { speechSynthesis.cancel(); speechSynthesis.resume(); } catch { /* yok */ }
-  const u = new SpeechSynthesisUtterance('Tamam');
-  u.lang = 'tr-TR';
-  if (voice) u.voice = voice;
-  u.volume = 0.4;
-  u.rate = 1.3;
-  // Bu kisa sozcuk mikrofona geri girerse dikkate alinmasin
-  state.speakingEndedAt = Date.now() + 1500;
-  speechSynthesis.speak(u);
+  mouth.unlock();
 }
 
 function speak(text, { force = false } = {}) {
-  if (!('speechSynthesis' in window)) {
-    log('err', 'Bu tarayıcı sesli okumayı desteklemiyor.');
-    return Promise.resolve();
-  }
-  try { if (speechSynthesis.speaking || speechSynthesis.pending) speechSynthesis.cancel(); speechSynthesis.resume(); } catch { /* yok */ }
-  // Uzun metinler iOS'ta yarida kesilebildigi icin cumle cumle okunur
-  const parts = text.match(/[^.!?…]+[.!?…]*\s*/g) || [text];
+  mouth.cancel();
+  const parts = splitSentences(text);
   state.speechParts = parts;
   state.speechIdx = 0;
   state.barge?.reset();
@@ -767,37 +755,81 @@ function speak(text, { force = false } = {}) {
   state.speakingSince = Date.now();
   setDiag({ mic: micText() });
   setOrb('speaking', 'Konuşuyorum');
-  return new Promise((resolve) => {
-    let i = 0;
-    const done = () => {
-      state.speaking = false;
-      state.speakingEndedAt = Date.now();
-      setDiag({ mic: micText() });
-      setTimeout(() => setDiag({ mic: micText() }), 1100);
-      resolve();
-    };
-    const next = () => {
-      if (i >= parts.length || (!force && state.mode !== 'listen')) return done();
-      const u = new SpeechSynthesisUtterance(parts[i++].trim());
-      state.speechIdx = i;
-      u.lang = 'tr-TR';
-      if (voice) u.voice = voice;
-      u.rate = 1.05;
-      // Bazi tarayicilar bitis olayini hic gondermez; takilip kalmamak icin sure siniri
-      let finished = false;
-      // iOS bitis olayini gondermezse dinleme takili kalmasin: en cok 15 sn
-      const guard = setTimeout(() => step(next), Math.min(15000, 3000 + u.text.length * 100));
-      const step = (fn) => { if (finished) return; finished = true; clearTimeout(guard); fn(); };
-      u.onend = () => step(next);
-      u.onerror = (ev) => {
-        if (ev?.error && ev.error !== 'interrupted' && ev.error !== 'canceled') log('err', `Sesli okuma çalışmadı (${ev.error}). Telefonun sessiz tuşunu ve ses düzeyini kontrol et, balondaki "Sesli oku" düğmesine dokun.`);
-        step(done);
-      };
-      speechSynthesis.speak(u);
-    };
-    next();
-  });
+  return (async () => {
+    for (let i = 0; i < parts.length; i++) {
+      if (!force && state.mode !== 'listen') break;
+      state.speechIdx = i + 1;
+      mouth.prefetch(parts[i + 1]); // sonraki cumle bu okunurken hazirlansin
+      const r = await mouth.say(parts[i]);
+      if (r === 'cancelled') break;
+    }
+    state.speaking = false;
+    state.speakingEndedAt = Date.now();
+    setDiag({ mic: micText() });
+    setTimeout(() => setDiag({ mic: micText() }), 1100);
+  })();
 }
+
+/** Ayarlar: ses kaynagi, ses secimi ve hiz. */
+function fillVoices() {
+  const prov = $('set-tts-provider').value;
+  const sel = $('set-tts-voice');
+  const add = (value, label) => { const o = document.createElement('option'); o.value = value; o.textContent = label; sel.append(o); };
+  sel.replaceChildren();
+  $('set-tts-key-wrap').hidden = prov === 'cihaz';
+  $('set-tts-region-wrap').hidden = prov !== 'azure';
+  if (prov === 'cihaz') {
+    const list = mouth.deviceVoices();
+    if (!list.length) add('', 'Türkçe ses bulunamadı (varsayılan)');
+    for (const v of list) add(v.name, v.name);
+    sel.value = mouth.deviceVoice?.name || '';
+    return;
+  }
+  const p = ttsInfo?.providers?.[prov];
+  for (const v of p?.voices || []) add(v.id, v.label);
+  if (ttsInfo?.provider === prov) sel.value = ttsInfo.voice;
+  $('set-tts-key').placeholder = ttsInfo?.provider === prov && ttsInfo.hasKey ? 'Kayıtlı (değiştirmek için yenisini yaz)' : 'Anahtarı yapıştır';
+}
+async function showTts(msg) {
+  await loadTts();
+  if (ttsInfo) {
+    $('set-tts-provider').value = ttsInfo.provider;
+    $('set-tts-region').value = ttsInfo.region || '';
+  }
+  fillVoices();
+  $('set-rate').value = String(mouth.config.rate);
+  $('set-rate-val').textContent = `${mouth.config.rate.toFixed(2)}×`;
+  const u = ttsInfo?.usage;
+  const line = !ttsInfo ? '' : ttsInfo.provider === 'cihaz'
+    ? `Şu an cihaz sesi: ${mouth.deviceVoice?.name || 'varsayılan'}.`
+    : `${ttsInfo.providers[ttsInfo.provider].name} · bu ay ${u.chars.toLocaleString('tr-TR')} / ${ttsInfo.cap.toLocaleString('tr-TR')} karakter (önbellekten ${u.cached}).${ttsInfo.hasKey ? '' : ' Anahtar girilmedi.'}`;
+  $('set-tts-info').textContent = [msg, line, ttsInfo?.lastError ? `Son hata: ${ttsInfo.lastError}` : ''].filter(Boolean).join(' ');
+}
+async function saveTts() {
+  const provider = $('set-tts-provider').value;
+  if (provider === 'cihaz') {
+    store.set('deviceVoice', $('set-tts-voice').value);
+    mouth.configure({ deviceVoice: $('set-tts-voice').value });
+  }
+  await api('/api/tts/settings', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ provider, key: $('set-tts-key').value, region: $('set-tts-region').value, voice: $('set-tts-voice').value }) });
+  $('set-tts-key').value = '';
+  mouth.resetBackoff();
+}
+$('set-tts-provider').addEventListener('change', fillVoices);
+$('set-rate').addEventListener('input', (e) => {
+  const rate = Number(e.target.value);
+  store.set('rate', String(rate));
+  mouth.configure({ rate });
+  $('set-rate-val').textContent = `${rate.toFixed(2)}×`;
+});
+$('set-tts-save').addEventListener('click', async () => {
+  try { await saveTts(); await showTts('Kaydedildi.'); } catch (err) { $('set-tts-info').textContent = err.message; }
+});
+$('set-voice-test').addEventListener('click', async () => {
+  unlockSpeech(); // dokunus aninda: iPhone ses kilidi
+  try { await saveTts(); await showTts(); } catch (err) { $('set-tts-info').textContent = err.message; return; }
+  speak('Merhaba Adil, ben Nerv. Sesim artık böyle; beğenmezsen başka bir ses seçebilirsin.', { force: true });
+});
 
 // ---- Ayarlar -------------------------------------------------------------
 
@@ -833,8 +865,8 @@ async function loadAgenda() {
   }
 }
 
-$('close-agenda').addEventListener('click', () => { speechSynthesis?.cancel(); show('main'); });
-$('close-report').addEventListener('click', () => { speechSynthesis?.cancel(); show('main'); });
+$('close-agenda').addEventListener('click', () => { mouth.cancel(); show('main'); });
+$('close-report').addEventListener('click', () => { mouth.cancel(); show('main'); });
 $('report-read').addEventListener('click', () => {
   unlockSpeech();
   speak(reportSummary || $('report-body').textContent.slice(0, 1500), { force: true });
@@ -954,6 +986,7 @@ $('open-settings').addEventListener('click', () => {
   showSpend();
   showPc();
   showDrive();
+  showTts();
   $('set-journal').checked = state.journal;
   $('set-barge').checked = state.bargeIn;
   $('set-barge-level').value = state.bargeLevel;

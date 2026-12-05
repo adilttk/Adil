@@ -5,6 +5,7 @@
 import { createHash, pbkdf2Sync, randomBytes, timingSafeEqual } from 'node:crypto';
 import Anthropic from '@anthropic-ai/sdk';
 import { DriveError, driveStatus, saveDrive, authUrl, finishAuth, disconnectDrive, syncDrive, changesSpeech, readSpeech } from './drive.mjs';
+import { TtsError, ttsStatus, saveTts, synthesize } from './tts.mjs';
 
 const GROQ_BASE = () => globalThis.process?.env?.NERV_GROQ_BASE || 'https://api.groq.com/openai/v1';
 const HISTORY_TURNS = 40; // saklanan son mesaj sayisi
@@ -914,6 +915,28 @@ export async function handle(req, store) {
     if (path.startsWith('/api/projects/') && req.method === 'GET') {
       const p = (await loadProjects(store))[path.slice('/api/projects/'.length)];
       return p ? json(p) : json({ error: 'Proje bulunamadı.' }, 404);
+    }
+
+    // Dogal ses: cumle basina mp3. Hata ya da kota dolunca sayfa cihaz sesine duser.
+    if (path === '/api/tts' && req.method === 'GET') return json(await ttsStatus(store));
+    if (path === '/api/tts/settings' && req.method === 'POST') {
+      try {
+        await saveTts(store, await req.json().catch(() => ({})));
+        return json(await ttsStatus(store));
+      } catch (e) {
+        if (e instanceof TtsError) return json({ error: e.message }, e.status);
+        throw e;
+      }
+    }
+    if (path === '/api/tts' && req.method === 'POST') {
+      const body = await req.json().catch(() => ({}));
+      try {
+        const { audio, cached } = await synthesize(store, body.text, body.voice);
+        return new Response(audio, { headers: { 'content-type': 'audio/mpeg', 'cache-control': 'private, max-age=604800', 'x-nerv-cached': cached ? '1' : '0' } });
+      } catch (e) {
+        if (e instanceof TtsError) return json({ error: e.message, fallback: e.fallback }, e.status);
+        throw e;
+      }
     }
 
     // Google Drive (salt okunur proje raporlari)
