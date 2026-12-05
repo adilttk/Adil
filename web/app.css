@@ -151,3 +151,8 @@ code.key { display: block; padding: 10px 12px; margin: 8px 0; background: var(--
 @media (min-width: 1000px) and (max-height: 760px) { .panel.small { height: 140px; } .orb { width: 220px; } }
 .panel.small { max-height: 260px; }
 @media (max-width: 520px) { .hud-bottom { grid-template-columns: 1fr; } }
+
+/* Telefonda sade gorunum: cekirdek + sohbet; diger paneller "Paneller" dugmesiyle */
+body.compact [data-slot]:not([data-type="sohbet"]) { display: none; }
+body.compact .hud-top #hud-clock { display: none; }
+#lap { font-size: 11px; opacity: .75; }

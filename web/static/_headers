@@ -2,3 +2,12 @@
   X-Robots-Tag: noindex, nofollow
   Referrer-Policy: no-referrer
   Permissions-Policy: microphone=(self)
+
+/ort/*
+  Cache-Control: public, max-age=2592000
+/vad/*
+  Cache-Control: public, max-age=2592000
+/speaker.onnx
+  Cache-Control: public, max-age=2592000
+/sw.js
+  Cache-Control: no-cache

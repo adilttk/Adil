@@ -294,6 +294,7 @@ $('auth-form').addEventListener('submit', async (e) => {
 
 function afterAuth() {
   loadTts();
+  applyCompact();
   if (state.onlyMe && !state.profile) return show('enroll');
   show('main');
   if (!panels) {
@@ -309,6 +310,26 @@ function afterAuth() {
   } else {
     panels.refresh();
   }
+}
+
+/** Telefonda sade gorunum: yalnizca cekirdek ve sohbet; diger paneller tek dokunusla acilir. */
+function applyCompact() {
+  const phone = window.matchMedia('(max-width: 700px)').matches;
+  const pref = store.get('compact');
+  const compact = phone && pref !== '0';
+  document.body.classList.toggle('compact', compact);
+  $('toggle-panels').hidden = !phone;
+  $('toggle-panels').textContent = compact ? 'Paneller' : 'Sade';
+}
+$('toggle-panels').addEventListener('click', () => {
+  store.set('compact', document.body.classList.contains('compact') ? '0' : '1');
+  applyCompact();
+});
+window.matchMedia('(max-width: 700px)').addEventListener?.('change', applyCompact);
+
+// Indirilen modeller (yaklasik 23 MB) telefonda kalici onbellekte tutulsun; sonraki acilislar hizli
+if ('serviceWorker' in navigator && location.protocol === 'https:') {
+  navigator.serviceWorker.register('/sw.js').catch(() => {});
 }
 
 // ---- Ses motoru ----------------------------------------------------------
@@ -377,7 +398,15 @@ async function ensureEngine() {
       state.queue = state.queue.then(() => onSegment(copy)).catch((e) => console.error(e));
     },
   });
-  state.speakerSession = await ort.InferenceSession.create('/speaker.onnx');
+  // Ses tanima modeli (5,7 MB) yalnizca gerekince yuklenir: ses profili varken ya da sesini tanitirken
+  if (state.profile && (state.onlyMe || state.bargeIn)) await ensureSpeaker();
+}
+
+let speakerLoading = null;
+async function ensureSpeaker() {
+  if (state.speakerSession) return state.speakerSession;
+  speakerLoading ||= ort.InferenceSession.create('/speaker.onnx').then((s) => { state.speakerSession = s; return s; }).finally(() => { speakerLoading = null; });
+  return speakerLoading;
 }
 
 /** Okuma sirasinda yakalanan konusma Adil'in mi? Oyleyse Nerv susar, cumle bitince islenir. */
@@ -429,6 +458,7 @@ async function onSegment(audio) {
   if (!state.onlyMe || !state.profile) return sendToBrain(audio);
   if (seconds < MIN_VERIFY_SECONDS) return setOrb('listening', listeningText());
 
+  await ensureSpeaker();
   const e = await embed(ort, state.speakerSession, audio);
   const score = cosine(e, state.profile);
   $('score').textContent = `benzerlik ${score.toFixed(2)} / eşik ${state.threshold.toFixed(2)}`;
@@ -621,6 +651,7 @@ function listeningText() {
 // ---- Ses tanitma ---------------------------------------------------------
 
 async function onEnrollSegment(audio, seconds) {
+  await ensureSpeaker();
   if (seconds < 1.2) return;
   // Uzun parcalari 5 saniyelik dilimlere bol: duraksamadan okuyan biri de yeterli ornek versin
   const CHUNK = 3 * SAMPLE_RATE; // komutlarin uzunluguna yakin dilimler
@@ -727,17 +758,26 @@ document.addEventListener('keydown', (e) => {
 
 async function keepAwake() {
   try {
-    if ('wakeLock' in navigator) state.wakeLock = await navigator.wakeLock.request('screen');
+    if (!('wakeLock' in navigator) || document.visibilityState !== 'visible') return;
+    if (state.wakeLock && !state.wakeLock.released) return;
+    state.wakeLock = await navigator.wakeLock.request('screen');
+    // Sistem kilidi birakirsa (pil tasarrufu, sekme degisimi) dinleme surerken yeniden iste
+    state.wakeLock.addEventListener?.('release', () => { if (state.running) setTimeout(keepAwake, 1000); });
   } catch { /* desteklenmiyorsa ekran kendi kapanir */ }
 }
 
-document.addEventListener('visibilitychange', () => {
-  if (document.visibilityState === 'visible' && state.running && state.mode === 'listen') {
-    keepAwake();
-    // iOS arka planda mikrofonu keser; geri gelince yeniden baslat
-    state.vad?.start().catch(() => {});
+/** iOS arka planda ya da kilit ekraninda mikrofonu keser; sayfa geri gelince dinlemeyi yeniden baslatir. */
+function revive() {
+  if (document.visibilityState !== 'visible' || !state.running || state.mode !== 'listen') return;
+  keepAwake();
+  if (!micLive()) {
+    setOrb('loading', 'Mikrofon yeniden açılıyor...');
+    state.vad?.start().then(() => setOrb('listening', listeningText())).catch((err) => setOrb('off', micError(err)));
   }
-});
+}
+document.addEventListener('visibilitychange', revive);
+window.addEventListener('pageshow', revive);
+window.addEventListener('focus', revive);
 
 // ---- Pencereler ve ekranlar ---------------------------------------------
 
