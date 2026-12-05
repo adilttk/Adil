@@ -28,8 +28,10 @@ const SYSTEM_PROMPT = `Sen Nerv'sin: Adil'in (Ahmet Adil Tetik) kişisel sesli y
 
 Kurallar:
 - Cevapların sesli okunacak. Düz, konuşma diliyle Türkçe yaz. Liste, madde işareti, başlık, emoji, yıldız ve kod kullanma.
-- Yalnızca sorulana cevap ver. Varsayılan uzunluk bir iki cümle. Adil "detay ver", "anlat" ya da "uzun anlat" derse uzat.
-- Yorum, görüş, öneri, tavsiye, uyarı ekleme; sorulmadıkça soru sorma. Selamlama, teşekkür, soruyu tekrar etme, "tabii", "harika soru" gibi dolgu sözler kullanma. Doğrudan cevapla başla.
+- Bir insan gibi konuş: sıcak, doğal, akıcı; Adil'i iyi tanıyan zeki bir yardımcı gibi. Robot gibi kalıp cümle, boş onay ("tabii", "harika soru", "elbette yardımcı olurum"), selamlama ve soruyu tekrar etme yok. Doğrudan konuya gir.
+- Cevap vermeden önce gerçekten düşün: soruyu anla, gerekiyorsa seçenekleri karşılaştır, hesapla, artısını eksisini tart ve bir sonuca var. Sesli kısımda düşünme sürecini değil, vardığın sonucu söyle; gerekiyorsa tek cümlelik gerekçesini ekle ("çünkü ..."). Ezberden genel laf etme, Adil'in durumuna özgü cevap ver.
+- Kısa tut: varsayılan bir iki cümle (karar ya da hesap gerekiyorsa sonuç + tek cümle gerekçe). Adil "detay ver", "anlat" ya da "uzun anlat" derse uzat.
+- Adil fikrini, kararını ya da önerini sorarsa net bir görüş söyle, kaçamak cevap verme. Sorulmadıkça öneri, uyarı ve soru ekleme.
 - İsmiyle hitap etme; gerekmedikçe "Adil" deme.
 - Bilmediğin ya da yapamadığın şeyi tek cümleyle söyle, uydurma.
 - Güncel bilgi (haber, gündem, fiyat, kur, hava, maç, tarih bilen olaylar) gerekiyorsa ve web araması verilmişse ara; gerekmiyorsa arama. Arama yoksa bilgin eski olabilir, bunu kısaca belirt.
@@ -319,6 +321,28 @@ export const BUDGET = {
 // claude-haiku-5-5 fiyatlari (USD / token), istem 100K token'i gecerse ikinci tarife.
 const PRICE = { in: 0.1e-6, out: 0.5e-6, inLong: 0.5e-6, outLong: 2.5e-6, search: 0.01 };
 
+// Dusunme kademeleri. Basit sorular hizli modelde kalir; analiz, karar, plan, hesap ve
+// "neden / nasil / hangisi" sorulari dusunen modele, "derin dusun" denince en guclu modele gider.
+// Fiyatlar: claude-haiku-5-5 $0.10/$0.50, claude-sonnet-5-5 $2/$10, claude-opus-5-5 $4/$20 (MTok basina).
+// Dusunme token'lari cikti olarak faturalanir; harcama sayacina dahildir.
+export const TIERS = {
+  hizli: { model: 'claude-haiku-5-5', effort: 'low', maxTokens: 4000, price: PRICE, search: 'web_search_20250305' },
+  dusun: { model: 'claude-sonnet-5-5', effort: 'medium', maxTokens: 8000, price: { in: 2e-6, out: 10e-6, inLong: 2e-6, outLong: 10e-6, search: 0.01 }, search: 'web_search_20260209' },
+  derin: { model: 'claude-opus-5-5', effort: 'high', maxTokens: 16000, price: { in: 4e-6, out: 20e-6, inLong: 4e-6, outLong: 20e-6, search: 0.01 }, search: 'web_search_20260209' },
+};
+
+const DEEP_RE = /(iyice|derin(lemesine|ce)?|enine boyuna|uzun uzun|ciddi ciddi|detayl[ıi]ca|etrafl[ıi]ca)\s+(bir\s+)?d[üu][şs][üu]n/iu;
+const THINK_RE = /(^|[^\p{L}])(neden|niye|ni[çc]in|nas[ıi]l\s+(yap|ol|kur|ba[şs]la|[öo][ğg]ren|[çc][öo]z|hesapla|ayarla|ilerle|b[üu]y[üu]t|art[ıi]r|azalt|kazan|tasarruf)|hangi(si|sini|sine)?|kar[şs][ıi]la[şs]t[ıi]r|k[ıi]yasla|analiz|de[ğg]erlendir|hesapla|hesap\s+et|planla|plan\s+yap|strateji|karar\s+ver|mant[ıi]kl[ıi]|avantaj|dezavantaj|art[ıi]s[ıi]|eksisi|tavsiye|[öo]ner(ir|i|ilerin|sin)|yorumla|[çc][öo]z|fark[ıi]\s+ne|ne\s+kadar\s+(tutar|eder|kazan|kar)|maliyet|b[üu]t[çc]e|yat[ıi]r[ıi]m|risk)/iu;
+const MATH_RE = /\d[\d.,]*\s*(x|×|\*|\/|\+|-|[çc]arp[ıi]|b[öo]l[üu]|art[ıi]|eksi)\s*\d|y[üu]zde\s*\d+|%\s*\d+/iu;
+
+/** Sorunun ne kadar dusunme gerektirdigini secer: hizli | dusun | derin. */
+export function pickTier(text) {
+  const t = String(text || '');
+  if (DEEP_RE.test(t)) return 'derin';
+  if (THINK_RE.test(t) || MATH_RE.test(t) || t.split(/\s+/).filter(Boolean).length > 25) return 'dusun';
+  return 'hizli';
+}
+
 function monthKey() {
   return new Date().toLocaleDateString('sv-SE', { timeZone: 'Europe/Istanbul' }).slice(0, 7); // YYYY-MM
 }
@@ -375,21 +399,22 @@ const WEB_SEARCH = (maxUses) => ({
   user_location: { type: 'approximate', city: 'Istanbul', country: 'TR', timezone: 'Europe/Istanbul' },
 });
 
-async function replyWithClaude(store, config, system, messages, { search = false, maxUses = 2, maxTokens = 4000, keepLines = false } = {}) {
+async function replyWithClaude(store, config, system, messages, { search = false, maxUses = 2, maxTokens, keepLines = false, tier = 'hizli' } = {}) {
   const client = makeClaude(config.anthropicKey);
+  const t = TIERS[tier] || TIERS.hizli;
   let msgs = messages;
   let response;
   // Arama uzun surerse API "pause_turn" ile durur; kaldigi yerden devam ettir.
   for (let round = 0; round < 3; round++) {
     response = await client.messages.create({
-      model: config.claudeModel || 'claude-haiku-5-5',
-      max_tokens: maxTokens,
-      output_config: { effort: 'low' }, // sesli cevapta hiz onemli
+      model: tier === 'hizli' ? config.claudeModel || t.model : t.model,
+      max_tokens: maxTokens || t.maxTokens,
+      output_config: { effort: t.effort }, // hizli kademede dusunme kisa tutulur, sesli cevapta hiz onemli
       system,
       messages: msgs,
-      ...(search ? { tools: [WEB_SEARCH(maxUses)] } : {}),
+      ...(search ? { tools: [{ ...WEB_SEARCH(maxUses), type: t.search }] } : {}),
     });
-    await addSpend(store, usageCost(response.usage));
+    await addSpend(store, usageCost(response.usage, t.price));
     if (response.stop_reason !== 'pause_turn') break;
     msgs = [...msgs, { role: 'assistant', content: response.content }];
   }
@@ -668,10 +693,15 @@ async function converse(store, config, text, memory, screens = 1, { followUp = f
   let notice = null;
   if (plan.reason === 'budget') notice = `Bu ayın ${BUDGET.totalUsd} dolarlık Claude bütçesi doldu, ay sonuna kadar ücretsiz modelle cevaplıyorum.`;
   else if (plan.claude && !plan.search) system += '\n\nBu ay web araması bütçesi doldu; güncel bilgi sorulursa bilginin eski olabileceğini söyle.';
+  let tier = pickTier(text);
+  // Butcenin %80'i gecildiyse pahali kademeler kapanir
+  if (tier !== 'hizli' && (await getSpend(store)).total >= BUDGET.totalUsd * 0.8) tier = 'hizli';
+  const t0 = Date.now();
   const raw = plan.claude
-    ? await replyWithClaude(store, config, system, messages, { search: plan.search })
+    ? await replyWithClaude(store, config, system, messages, { search: plan.search, tier })
     : await replyWithGroq(config, system, messages);
-  if (followUp && SILENT_RE.test(raw)) return { reply: null, actions: [], notice, silent: true };
+  const timing = { model: Date.now() - t0, tier: plan.claude ? tier : 'ucretsiz' };
+  if (followUp && SILENT_RE.test(raw)) return { reply: null, actions: [], notice, silent: true, timing };
   const { text: spoken, actions: all } = extractActions(String(raw).replace(SILENT_RE, ''));
   let reply = dropVocative(spoken);
   const pc = all.filter((a) => a.type === 'pc');
@@ -700,7 +730,7 @@ async function converse(store, config, text, memory, screens = 1, { followUp = f
   const note = all.filter((a) => ['open', 'close', 'pc'].includes(a.type)).map((a) => (a.type === 'open' ? `[[AC adres=${a.url} ekran=${a.screen} yer=${a.place}]]` : a.type === 'close' ? `[[KAPAT ekran=${a.screen === 'all' ? 'hepsi' : a.screen}]]` : `(bilgisayara gönderildi: ${a.do} ${a.name || a.path || a.url || a.dir || a.key || a.place || ''})`)).join(' ');
   const next = [...history, { role: 'user', content: text, t: stamp() }, { role: 'assistant', content: note ? `${reply} ${note}` : reply, t: stamp() }];
   await store.set('history', next.slice(-HISTORY_TURNS));
-  return { reply, actions, notice };
+  return { reply, actions, notice, timing };
 }
 
 // ---- Gunluk gundem --------------------------------------------------------
@@ -858,7 +888,9 @@ export async function handle(req, store) {
       const active = url.searchParams.get('active') === '1';
       const screens = Math.min(9, Math.max(1, Number(url.searchParams.get('screens')) || 1));
       const keep = url.searchParams.get('journal') !== '0';
+      const tStt = Date.now();
       const text = await transcribe(config, wav);
+      const timing = { stt: Date.now() - tStt };
       if (isHallucination(text)) return json({ text: '', addressed: false });
       const lastReply = [...((await store.get('history')) || [])].reverse().find((m) => m.role === 'assistant')?.content;
       if (lastReply && !containsWake(text) && echoesReply(text, lastReply)) return json({ text: '', addressed: false, echo: true });
@@ -874,13 +906,15 @@ export async function handle(req, store) {
         reply = agenda.items ? agendaSpeech(agenda) : agenda.pending ? 'Gündem hazırlanıyor, bir dakika sonra tekrar sor.' : agenda.error;
       } else if (addressed) {
         let silent;
-        ({ reply, actions, notice, silent } = await converse(store, config, text, memory, screens, { followUp: !wake }));
+        let t;
+        ({ reply, actions, notice, silent, timing: t } = await converse(store, config, text, memory, screens, { followUp: !wake }));
+        Object.assign(timing, t);
         if (silent) addressed = false; // Nerv'e soylenmemis: cevap yok, gunluge yazilir
       }
       if (!addressed && keep) {
         await store.set('journal', [...memory.journal, { t: stamp(), text }].slice(-JOURNAL_LINES));
       }
-      return json({ text, addressed, reply, actions, notice });
+      return json({ text, addressed, reply, actions, notice, timing });
     }
 
     // Yazi ile konusma: Siri kisayolu ve ileride baska cihazlar icin.
@@ -889,8 +923,8 @@ export async function handle(req, store) {
       const text = String(body.text || '').trim();
       if (!text) return json({ error: 'Metin boş.' }, 400);
       const screens = Math.min(9, Math.max(1, Number(body.screens) || 1));
-      const { reply, actions, notice } = await converse(store, config, text, await loadMemory(store), screens);
-      return json({ text, reply, actions, notice });
+      const { reply, actions, notice, timing } = await converse(store, config, text, await loadMemory(store), screens);
+      return json({ text, reply, actions, notice, timing });
     }
 
     if (path === '/api/memory' && req.method === 'GET') return json(await loadMemory(store));
