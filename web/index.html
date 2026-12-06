@@ -91,6 +91,44 @@
     <article id="report-body" class="report"></article>
   </section>
 
+  <!-- Trendyol urun taslagi -->
+  <section id="view-tydraft" class="view" hidden>
+    <header>
+      <span class="brand">Trendyol ürün taslağı</span>
+      <button id="ty-close" class="ghost">Kapat</button>
+    </header>
+    <p id="ty-state" class="score"></p>
+    <label>Nerv'e anlat (ses gibi serbest yaz; boş alanları doldurur)<textarea id="ty-tell" rows="2" placeholder="Örnek: beyaz porselen kupa, 350 ml, 199,90 lira, 15 adet, KDV yüzde 20"></textarea></label>
+    <button id="ty-fill">Taslağa ekle</button>
+    <div class="ty-grid">
+      <label>Başlık * (en fazla 100)<input id="ty-title" type="text" maxlength="100"></label>
+      <label>Açıklama *<textarea id="ty-description" rows="4" maxlength="30000"></textarea></label>
+      <label>Marka *<span class="ty-row"><input id="ty-brand" type="text" placeholder="Marka adı"><button id="ty-brand-search" class="ghost">Ara</button></span><select id="ty-brand-pick"></select></label>
+      <label>Kategori * (en alt kategori)<span class="ty-row"><input id="ty-category" type="text" placeholder="ör. kupa"><button id="ty-category-search" class="ghost">Ara</button></span><select id="ty-category-pick"></select></label>
+      <label>Barkod * (en fazla 40; harf, rakam, . - _)<input id="ty-barcode" type="text" maxlength="40"></label>
+      <label>Stok kodu *<input id="ty-stockCode" type="text" maxlength="100"></label>
+      <label>Ana ürün kodu * (varyantları birleştirir)<input id="ty-productMainId" type="text" maxlength="40"></label>
+      <label>Liste fiyatı * (TL)<input id="ty-listPrice" type="number" step="0.01" min="0"></label>
+      <label>Satış fiyatı * (TL)<input id="ty-salePrice" type="number" step="0.01" min="0"></label>
+      <label>KDV *<select id="ty-vatRate"><option value="">—</option><option value="0">%0</option><option value="1">%1</option><option value="10">%10</option><option value="20">%20</option></select></label>
+      <label>Stok adedi *<input id="ty-quantity" type="number" min="0"></label>
+      <label>Desi *<input id="ty-dimensionalWeight" type="number" step="0.1" min="0"></label>
+      <label>Kargoya veriliş süresi (gün, isteğe bağlı)<input id="ty-deliveryDuration" type="number" min="1"></label>
+    </div>
+    <div class="col"><span>Özellikler<small>* işaretliler zorunlu.</small></span><div id="ty-attrs" class="ty-grid"></div></div>
+    <div class="col">
+      <span>Görseller * (en fazla 8)<small>Telefondan fotoğraf seç: 1200x1800 beyaz zeminli JPEG'e çevrilip Nerv sunucusunda herkese açık, tahmin edilemez bir adresle saklanır; Trendyol oradan çeker. Ya da https adresi ekle.</small></span>
+      <ul id="ty-images" class="plain"></ul>
+      <input id="ty-image-file" type="file" accept="image/*" multiple>
+      <span class="ty-row"><input id="ty-image-url" type="text" placeholder="https://..."><button id="ty-image-add" class="ghost">Ekle</button></span>
+    </div>
+    <label>Varyantlar (isteğe bağlı; her satır: barkod | stok kodu | stok | satış fiyatı | Beden=M; Renk=Siyah)<textarea id="ty-variants" rows="3"></textarea></label>
+    <button id="ty-save">Kaydet</button>
+    <button id="ty-send" class="primary">Trendyol'a gönder</button>
+    <button id="ty-delete">Taslağı sil</button>
+    <p class="note">Gönderim yalnızca bu düğme ve onay penceresiyle ya da Nerv özetleyip sorduktan sonra senin "onayla" demenle olur. Fiyat/stok güncelleme, soru cevaplama ve kargo işlemleri bu sürümde yok.</p>
+  </section>
+
   <!-- Gundem -->
   <section id="view-agenda" class="view" hidden>
     <header>
@@ -187,6 +225,19 @@
       <label class="row"><span>Ücretsiz modele de gönder<small>Claude bütçesi dolunca Nerv ücretsiz modelle (Groq) cevap verir. Kapalıyken oraya hafızadaki bilgiler gönderilmez, yalnızca adın ve hitap; Nerv seni o sırada daha az tanır.</small></span><input type="checkbox" id="set-kb-groq"></label>
       <button id="set-kb-export">Hepsini dışa aktar</button>
       <button id="set-kb-clear">Hafızadaki her şeyi sil</button>
+    </div>
+    <div class="col" id="set-ty">
+      <span>Trendyol mağazası<small>Satıcı panelinde Hesap Bilgilerim › Entegrasyon Bilgileri sayfasındaki Satıcı ID, API Key ve API Secret (bu sayfayı yalnızca ana kullanıcı görür). Nerv siparişleri, ürünleri, stokları, müşteri sorularını ve iadeleri okur; yazma olarak yalnızca senin onayınla ürün açar. Müşterilerin adı, adresi, telefonu Nerv'e ve yapay zekaya hiç aktarılmaz. Anahtarlar yalnızca Nerv sunucusunda durur, burada bir daha gösterilmez. <b id="set-ty-info"></b></small></span>
+      <label>Satıcı ID<input id="set-ty-seller" type="text" inputmode="numeric" autocomplete="off"></label>
+      <label>API Key<input id="set-ty-key" type="password" autocomplete="off"></label>
+      <label>API Secret<input id="set-ty-secret" type="password" autocomplete="off"></label>
+      <label>Ortam<select id="set-ty-env"><option value="prod">Canlı mağaza</option><option value="stage">Test ortamı (IP izni ister; Cloudflare'de çalışmaz)</option></select></label>
+      <label>Stok uyarısı: bu adet ve altı<input id="set-ty-low" type="number" min="0" max="1000"></label>
+      <label class="row"><span>Yeni sipariş ve soru bildirimi<small>10 dakikada bir bakılır; Nerv açıkken ekranda haber verir.</small></span><input type="checkbox" id="set-ty-screen"></label>
+      <label class="row"><span>Bildirimi sesli de söyle</span><input type="checkbox" id="set-ty-voice"></label>
+      <button id="set-ty-save" class="primary">Kaydet ve dene</button>
+      <button id="set-ty-test" hidden>Bağlantıyı dene</button>
+      <button id="set-ty-off" hidden>Bağlantıyı kaldır</button>
     </div>
     <p id="set-spend" class="note">Bu ayın harcaması yükleniyor...</p>
     <button id="set-reenroll">Sesimi yeniden tanıt</button>

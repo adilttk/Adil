@@ -11,6 +11,7 @@ import { encodeWav } from './wav.js';
 import { isOwnVoice, bargeTracker, isLowRumble } from './turns.js';
 import { initPanels, slotFrom, TYPES } from './panels.js';
 import { createMouth, splitSentences } from './voice.js';
+import { initTrendyol } from './trendyol-ui.js';
 
 const $ = (id) => document.getElementById(id);
 const store = {
@@ -80,7 +81,7 @@ function loadProfile() {
 // ---- Ekranlar ------------------------------------------------------------
 
 function show(view) {
-  for (const v of ['auth', 'enroll', 'main', 'settings', 'agenda', 'report']) $(`view-${v}`).hidden = v !== view;
+  for (const v of ['auth', 'enroll', 'main', 'settings', 'agenda', 'report', 'tydraft']) $(`view-${v}`).hidden = v !== view;
   document.body.dataset.view = view;
 }
 
@@ -91,7 +92,13 @@ setInterval(() => {
 }, 1000);
 
 let panels = null;
-const CONTENT_ALIASES = { altin: 'doviz', kur: 'doviz', dolar: 'doviz', site: 'web', sayfa: 'web', chrome: 'web', arastirmalar: 'arastirma', proje: 'projeler', rapor: 'raporlar', drive: 'raporlar', gecmis: 'sohbet', konusma: 'sohbet', not: 'notlar', bilgisayarim: 'bilgisayar', butce: 'harcama', saat: 'saat' };
+const trendyol = initTrendyol({
+  $, api, show, log,
+  speak: (t) => speak(t),
+  refreshPanels: () => panels?.refresh('trendyol'),
+  openSettings: () => { $('open-settings').click(); setTimeout(() => $('set-ty').scrollIntoView({ behavior: 'smooth' }), 50); },
+});
+const CONTENT_ALIASES = { magaza: 'trendyol', siparis: 'trendyol', siparisler: 'trendyol', hafizam: 'hafiza', altin: 'doviz', kur: 'doviz', dolar: 'doviz', site: 'web', sayfa: 'web', chrome: 'web', arastirmalar: 'arastirma', proje: 'projeler', rapor: 'raporlar', drive: 'raporlar', gecmis: 'sohbet', konusma: 'sohbet', not: 'notlar', bilgisayarim: 'bilgisayar', butce: 'harcama', saat: 'saat' };
 function contentFrom(s) {
   const t = String(s || '').toLocaleLowerCase('tr').replace(/ğ/g, 'g').replace(/ü/g, 'u').replace(/ş/g, 's').replace(/ı/g, 'i').replace(/ö/g, 'o').replace(/ç/g, 'c').replace(/[^a-z]/g, '');
   if (TYPES[t]) return t;
@@ -306,6 +313,7 @@ function afterAuth() {
       speak: (t) => speak(t, { force: true }),
       openAgenda: () => { show('agenda'); loadAgenda(); },
       openReport,
+      trendyolPanel: (b) => trendyol.panel(b),
       openMemory: () => { $('open-settings').click(); setTimeout(() => $('set-kb').scrollIntoView({ behavior: 'smooth' }), 50); },
     });
   } else {
@@ -645,6 +653,12 @@ setInterval(async () => {
   } catch { /* sonra tekrar denenir */ }
 }, 20000);
 
+// Trendyol: yeni siparis / soru / urun sonucu (ekranda; Ayarlar'da aciksa sesli)
+setInterval(async () => {
+  if (!state.password || $('view-main').hidden) return;
+  try { await trendyol.poll({ canSpeak: state.mode === 'listen' && !state.speaking }); } catch { /* sonra tekrar */ }
+}, 30000);
+
 function listeningText() {
   return Date.now() < state.activeUntil ? 'Dinliyorum, devam et' : 'Dinliyorum. "Nerv" diye seslen';
 }
@@ -822,6 +836,10 @@ function runActions(actions) {
       const slot = slotFrom(a.slot);
       const type = contentFrom(a.content);
       if (panels && slot && type) panels.set(slot, type, a.url);
+      continue;
+    }
+    if (a.type === 'trendyol') {
+      panels?.refresh('trendyol');
       continue;
     }
     if (a.type === 'report') {
@@ -1265,6 +1283,7 @@ $('set-kb-clear').addEventListener('click', async () => {
   }
 });
 
+
 /** Ayarlar: bilgisayar yardimcisinin durumu. */
 async function showPc() {
   try {
@@ -1310,6 +1329,7 @@ $('open-settings').addEventListener('click', () => {
   showDrive();
   showTts();
   showKb();
+  trendyol.showSettings();
   $('set-journal').checked = state.journal;
   $('set-barge').checked = state.bargeIn;
   $('set-barge-level').value = state.bargeLevel;

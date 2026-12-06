@@ -16,6 +16,7 @@ export const TYPES = {
   projeler: 'Projeler',
   raporlar: 'Raporlar',
   hafiza: 'Hafıza',
+  trendyol: 'Trendyol',
   web: 'Web sayfası',
   bos: 'Boş',
 };
@@ -126,6 +127,7 @@ export function initPanels(ctx) {
       case 'projeler': return poll(body, 30000, projeler);
       case 'raporlar': return poll(body, 60000, raporlar);
       case 'hafiza': return poll(body, 120000, hafiza);
+      case 'trendyol': return poll(body, 60000, (b) => ctx.trendyolPanel(b));
       case 'web': return web(body, cfg, title);
       default: body.append(el('p', 'note', 'Boş panel. Köşeden içerik seç.'));
         return null;
