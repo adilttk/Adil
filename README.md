@@ -25,7 +25,8 @@ Hepsi `Authorization: Bearer <şifre>` başlığı ister.
 | `POST /api/setup` | İlk kurulum: şifre, Groq anahtarı, isteğe bağlı Claude anahtarı |
 | `POST /api/hear?active=0\|1&journal=0\|1` | Gövdede WAV ses. Yazıya çevirir, "Nerv" geçiyorsa cevap üretir |
 | `POST /api/chat` | `{"text": "..."}` alır, `{"reply": "..."}` döner (Siri kısayolu bunu kullanır) |
-| `GET /api/memory`, `DELETE /api/memory` | Hafızayı okur ya da siler |
+| `GET /api/memory`, `DELETE /api/memory` | Sohbet geçmişini ve günlüğü okur ya da siler |
+| `GET/POST /api/kb`, `PUT/DELETE /api/kb/<id>`, `POST /api/kb/doc`, `GET /api/kb/doc/<id>`, `GET /api/kb/export`, `DELETE /api/kb?onay=hepsi`, `POST /api/kb/settings` | Kalıcı hafıza (Adil hakkında): kayıtlar, belgeler, dışa aktarma. Her sohbette istem önbelleğiyle gönderilir; uzun belgelerin yalnızca soruyla ilgili parçaları gider |
 | `GET/POST/DELETE /api/drive`, `POST /api/drive/connect`, `POST /api/drive/check`, `GET /api/drive/reports[/id]` | Google Drive raporları (salt okunur). Kurulum: [DRIVE-KURULUM.md](DRIVE-KURULUM.md). `GET /api/drive/callback` şifre istemez, tek kullanımlık `state` ile doğrulanır |
 
 ## Kilitli ekran: "Hey Siri, Nerv" kısayolu

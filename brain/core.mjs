@@ -791,10 +791,12 @@ async function converse(store, config, text, memory, screens = 1, { followUp = f
   // "Nerv"siz devam cumlelerinde akis yok: once [[SESSIZ]] olup olmadigi bilinmeli
   const stream = onSentence && !followUp ? sentenceStream((s) => { if (!firstAt) firstAt = Date.now(); onSentence(s); }) : null;
   const stable = `${SYSTEM_PROMPT}${kb.core ? `\n\n${kb.core}` : ''}`;
-  // Ucretsiz modele (Groq) Adil'in kisisel bilgileri gitmez; yalnizca kurallar (ad ve hitap onlarin icinde)
+  // Ucretsiz modele (Groq) Adil'in kisisel bilgileri varsayilan olarak gitmez; yalnizca kurallar
+  // (ad ve hitap onlarin icinde). Ayarlar'da "ucretsiz modele de gonder" acilirsa bilgi tabani da gider.
+  const toGroq = !plan.claude && (await kbSettings(store)).toGroq;
   const raw = plan.claude
     ? await replyWithClaude(store, config, cachedSystem(stable, system), messages, { search: plan.search, tier, onText: stream ? (d) => stream.push(d) : null })
-    : await replyWithGroq(config, `${SYSTEM_PROMPT}\n\n${system.replace(kb.relevant, '').trim()}`, messages);
+    : await replyWithGroq(config, toGroq ? `${stable}\n\n${system}` : `${SYSTEM_PROMPT}\n\n${system.replace(kb.relevant, '').trim()}`, messages);
   const timing = { model: Date.now() - t0, tier: plan.claude ? tier : 'ucretsiz', ...(firstAt ? { first: firstAt - t0 } : {}) };
   if (followUp && SILENT_RE.test(raw)) return { reply: null, actions: [], notice, silent: true, timing };
   const { text: spoken, actions: all } = extractActions(String(raw).replace(SILENT_RE, ''));

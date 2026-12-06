@@ -212,3 +212,23 @@ test('sesli "evet" (Nerv demeden) bekleyen soruya cevap sayilir', async () => {
     globalThis.fetch = realFetch;
   }
 });
+
+test('ayarla acilirsa ucretsiz modele de bilgi tabani gider', async () => {
+  const store = makeStore({ claude: false });
+  await api(store, 'POST', '/api/kb', { kind: 'kisiler', title: 'Komşu', text: 'Komşu Ece kedi besliyor.' });
+  const s = await api(store, 'POST', '/api/kb/settings', { toGroq: true });
+  assert.equal(s.settings.toGroq, true);
+  const realFetch = globalThis.fetch;
+  const sent = [];
+  globalThis.fetch = async (url, init) => {
+    if (String(url).endsWith('/models')) return Response.json({ data: [{ id: 'llama-3.3-70b-versatile' }, { id: 'whisper-large-v3-turbo' }] });
+    if (String(url).endsWith('/chat/completions')) { sent.push(JSON.parse(init.body)); return Response.json({ choices: [{ message: { content: 'Kedi.' } }] }); }
+    throw new Error(`beklenmeyen ${url}`);
+  };
+  try {
+    await api(store, 'POST', '/api/chat', { text: 'Nerv komşum ne besliyor' });
+    assert.match(sent[0].messages[0].content, /Komşu Ece kedi besliyor/);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});

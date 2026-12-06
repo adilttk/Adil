@@ -1233,6 +1233,10 @@ $('set-kb-doc-add').addEventListener('click', async () => {
 $('set-kb-drive').addEventListener('change', async (e) => {
   try { await api('/api/kb/settings', { method: 'POST', ...jsonBody({ useDrive: e.target.checked }) }); showKb('Kaydedildi.'); } catch (err) { $('set-kb-info').textContent = err.message; }
 });
+$('set-kb-groq').addEventListener('change', async (e) => {
+  if (e.target.checked && !confirm('Claude bütçesi dolduğunda hafızadaki kişisel bilgiler ücretsiz modele (Groq) de gönderilsin mi?')) { e.target.checked = false; return; }
+  try { await api('/api/kb/settings', { method: 'POST', ...jsonBody({ toGroq: e.target.checked }) }); showKb('Kaydedildi.'); } catch (err) { $('set-kb-info').textContent = err.message; }
+});
 $('set-kb-export').addEventListener('click', async () => {
   try {
     const res = await fetch('/api/kb/export', { headers: { authorization: `Bearer ${state.password}` } });
