@@ -6,7 +6,7 @@ import { createHash, pbkdf2Sync, randomBytes, timingSafeEqual } from 'node:crypt
 import Anthropic from '@anthropic-ai/sdk';
 import { DriveError, driveStatus, saveDrive, authUrl, finishAuth, disconnectDrive, syncDrive, changesSpeech, readSpeech } from './drive.mjs';
 import { TtsError, ttsStatus, saveTts, synthesize } from './tts.mjs';
-import { KbError, kbContext, kbStatus, kbSettings, saveKbSettings, addItem, updateItem, addDoc, updateDoc, removeEntry, clearKb, exportKb, loadKb, docText } from './knowledge.mjs';
+import { KbError, getPending, setPending, kbContext, kbStatus, kbSettings, saveKbSettings, addItem, updateItem, addDoc, updateDoc, removeEntry, clearKb, exportKb, loadKb, docText } from './knowledge.mjs';
 
 const GROQ_BASE = () => globalThis.process?.env?.NERV_GROQ_BASE || 'https://api.groq.com/openai/v1';
 const HISTORY_TURNS = 40; // saklanan son mesaj sayisi
@@ -56,11 +56,15 @@ Kurallar:
   [[PANEL yer=<sol|sag|alt1|alt2|alt3|alt4|alt5> icerik=<sohbet|gundem|saat|hava|doviz|harcama|bilgisayar|notlar|arastirma|projeler|raporlar|web|bos> adres=<yalnızca web için tam https adresi>]]
   Örnek: "sağ panelde YouTube'u aç" -> [[PANEL yer=sag icerik=web adres=https://www.youtube.com]].
 - Araştırma: Adil açıkça bir konuyu "araştır" derse (kısa bir bilgi sorusu değil, araştırma işi) cevabına [[ARASTIR konu="<konu>" proje="<söylediyse proje adı>"]] ekle; sesli kısımda yalnızca "Araştırıyorum, bitince haber veririm." de.
+- Kalıcı hafıza: Yukarıdaki "Adil hakkında bilinenler" Adil'in kendi verdiği bilgilerdir; sorulduğunda ve gerektiğinde bunlara dayan.
+  Adil açıkça "bunu hatırla", "şunu not al", "aklında tut", "kaydet" derse (bir projeye not değil, kendisi ya da hayatı hakkında bir bilgi) cevabına [[HATIRLA tur=<kimlik|kisiler|projeler|planlar|tercihler|not> baslik="<kısa başlık>" metin="<hatırlanacak bilgi; tek başına okununca anlaşılır, tarih ve isimlerle>"]] ekle ve tek cümleyle onayla ("Hatırlayacağım." gibi). Var olan bir kaydı düzeltmek için aynı komuta kayit=<numara> ekle.
+  Kendiliğinden hafızaya bilgi ekleme. Konuşmada kalıcı ve önemli görünen yeni bir bilgi geçerse en fazla "Bunu hatırlayayım mı?" diye sor ve cevabına [[HATIRLA_SOR tur=... baslik="..." metin="..."]] ekle; Adil evet derse sistem kaydeder.
+  Adil "bunu unut", "X hakkındaki bilgiyi sil" derse ilgili kaydı bul ve yalnızca [[UNUT kayit=<numara>]] yaz (birden çoksa numaraları virgülle ayır). Neyin silineceğini sistem söyler ve onay ister. Eşleşen kayıt yoksa bunu tek cümleyle söyle.
 - Projeler: Adil "X projesine şunu not et / ekle" derse [[NOT proje="<X>" metin="<not>"]] ekle ve "Not ettim." de. Proje notları aşağıda verilmişse sorulduğunda onlardan cevap ver.
 - Drive raporları: Adil Google Drive'daki proje raporlarında ne değiştiğini sorarsa ("projelerde ne değişti", "raporlarda yeni ne var") yalnızca [[DRIVE is=degisenler]] yaz. Bir projenin son raporunu okumanı isterse yalnızca [[DRIVE is=oku proje="<proje adı>"]] yaz. Bu iki durumda başka bir şey yazma; cevabı sistem okur.
 - "Son duyduklarım" bölümü Adil'in sana seslenmeden söyledikleridir. Bunları yalnızca bağlam olarak kullan, kendiliğinden yorumlama.`;
 
-const ACTION_RE = /\[\[\s*(AC|AÇ|KAPAT|PC|PANEL|ARASTIR|ARAŞTIR|NOT|DRIVE)\b([^\]]*)\]\]/giu;
+const ACTION_RE = /\[\[\s*(AC|AÇ|KAPAT|PC|PANEL|ARASTIR|ARAŞTIR|NOT|DRIVE|HATIRLA_SOR|HATIRLA|UNUT)\b([^\]]*)\]\]/giu;
 const PLACES = new Set(['tam', 'sol', 'sag', 'ust', 'alt', 'sol-ust', 'sag-ust', 'sol-alt', 'sag-alt']);
 const ascii = (s) => String(s || '').toLocaleLowerCase('tr').replace(/ğ/g, 'g').replace(/ü/g, 'u').replace(/ş/g, 's').replace(/ı/g, 'i').replace(/ö/g, 'o').replace(/ç/g, 'c');
 
@@ -114,6 +118,17 @@ export function extractActions(reply) {
       const what = ascii(get('is') || '');
       if (what.startsWith('oku')) { const project = quoted('proje'); if (project) actions.push({ type: 'drive', do: 'oku', project: project.slice(0, 80) }); }
       else actions.push({ type: 'drive', do: 'degisenler' });
+      return '';
+    }
+    if (/^hat[iı]rla/iu.test(verb)) {
+      const text = quoted('metin');
+      const id = (get('kayit') || '').replace(/[^a-z0-9]/gi, '');
+      if (text) actions.push({ type: /_sor$/i.test(verb) ? 'kbask' : 'kbadd', kind: get('tur') || 'not', title: quoted('baslik').slice(0, 120), text: text.slice(0, 4000), ...(id ? { id } : {}) });
+      return '';
+    }
+    if (/^unut$/i.test(verb)) {
+      const ids = (quoted('kayit') || '').split(/[,\s]+/).map((x) => x.replace(/[^a-z0-9]/gi, '')).filter(Boolean);
+      if (ids.length) actions.push({ type: 'kbdel', ids: ids.slice(0, 10) });
       return '';
     }
     if (/^not$/i.test(verb)) {
@@ -744,6 +759,12 @@ const SILENT_RE = /\[\[\s*SESS[İI]Z\s*\]\]/iu;
 
 async function converse(store, config, text, memory, screens = 1, { followUp = false, onSentence = null, onTier = null } = {}) {
   const { history, journal } = memory;
+  // "Hatirlayayim mi / sileyim mi" sorusuna gelen evet/hayir modelsiz, kesin olarak islenir
+  const answered = await answerPending(store, text);
+  if (answered) {
+    await saveTurn(store, history, text, answered);
+    return { reply: answered, rest: answered, actions: [], notice: null, timing: { model: 0, tier: 'hafiza' } };
+  }
   // Istem iki parca: degismeyen onek (kurallar + Adil hakkinda bilgiler) onbellege girer,
   // saat, ekran, gunluk gibi her istekte degisen kisim onun arkasina gelir.
   const prevUser = [...history].reverse().find((m) => m.role === 'user')?.content || '';
@@ -786,7 +807,13 @@ async function converse(store, config, text, memory, screens = 1, { followUp = f
     reply = [...stream.sent, tail].filter(Boolean).join(' ');
   }
   const pc = all.filter((a) => a.type === 'pc');
-  const actions = all.filter((a) => !['pc', 'research', 'note', 'drive'].includes(a.type));
+  const actions = all.filter((a) => !['pc', 'research', 'note', 'drive', 'kbadd', 'kbask', 'kbdel'].includes(a.type));
+  const kbSaid = await applyKbActions(store, all, text, reply);
+  if (kbSaid) {
+    // Akisla okunmus cumleler tekrar okunmasin: yalnizca eklenen soru kalir
+    rest = kbSaid.extra && stream?.sent.length ? kbSaid.extra : kbSaid.say;
+    reply = kbSaid.say;
+  }
   const drive = all.find((a) => a.type === 'drive');
   if (drive) {
     const summarize = summarizer(store, config);
@@ -810,9 +837,73 @@ async function converse(store, config, text, memory, screens = 1, { followUp = f
   }
   // Hafizada ne acildigi kalsin ki "onu kapat" gibi sorular anlasilsin
   const note = all.filter((a) => ['open', 'close', 'pc'].includes(a.type)).map((a) => (a.type === 'open' ? `[[AC adres=${a.url} ekran=${a.screen} yer=${a.place}]]` : a.type === 'close' ? `[[KAPAT ekran=${a.screen === 'all' ? 'hepsi' : a.screen}]]` : `(bilgisayara gönderildi: ${a.do} ${a.name || a.path || a.url || a.dir || a.key || a.place || ''})`)).join(' ');
-  const next = [...history, { role: 'user', content: text, t: stamp() }, { role: 'assistant', content: note ? `${reply} ${note}` : reply, t: stamp() }];
-  await store.set('history', next.slice(-HISTORY_TURNS));
+  await saveTurn(store, history, text, note ? `${reply} ${note}` : reply);
   return { reply, rest, actions, notice, timing };
+}
+
+async function saveTurn(store, history, text, reply) {
+  const next = [...history, { role: 'user', content: text, t: stamp() }, { role: 'assistant', content: reply, t: stamp() }];
+  await store.set('history', next.slice(-HISTORY_TURNS));
+}
+
+// ---- Sesle hafiza: hatirla / unut ---------------------------------------------
+// Nerv kendiliginden kalici bilgi eklemez: yalnizca Adil acikca isterse ya da "hatirlayayim mi?" sorusuna evet derse.
+
+const REMEMBER_RE = /(^|[^\p{L}])(hat[ıi]rla|not\s+al|not\s+et|kaydet|akl[ıi]nda\s+tut|unutma|ezberle|haf[ıi]zana\s+(al|ekle|yaz|kaydet))(?=$|[^\p{L}])/iu;
+const NO_RE = /^\s*(n[eö]r[vf]\W*)?(hay[ıi]r|vazge[çc]|iptal|silme|ekleme|kaydetme|hat[ıi]rlama|gerek\s+yok|bo[şs]\s*ver|dur)/iu;
+const YES_ADD_RE = /^\s*(n[eö]r[vf]\W*)?(evet|olur|tamam|ekle|kaydet|hat[ıi]rla|aynen|elbette|tabii|l[üu]tfen)/iu;
+const YES_DEL_RE = /^\s*(n[eö]r[vf]\W*)?(evet|olur|tamam|sil|onayl[ıi]yorum|aynen|elbette|tabii|unut)/iu;
+
+const preview = (t, n = 90) => { const x = String(t || '').replace(/\s+/g, ' ').trim(); return x.length > n ? `${x.slice(0, n)}…` : x; };
+
+async function answerPending(store, text) {
+  const p = await getPending(store);
+  if (!p) return null;
+  const short = String(text).trim().split(/\s+/).length <= 7;
+  if (short && NO_RE.test(text)) { await setPending(store, null); return 'Peki, vazgeçtim.'; }
+  if (short && p.op === 'add' && YES_ADD_RE.test(text)) {
+    await setPending(store, null);
+    const item = await addItem(store, p.item);
+    return `Hatırlayacağım: ${item.title}.`;
+  }
+  if (short && p.op === 'del' && YES_DEL_RE.test(text)) {
+    await setPending(store, null);
+    const gone = [];
+    for (const id of p.ids) { try { gone.push((await removeEntry(store, id)).title); } catch { /* zaten silinmis */ } }
+    return gone.length ? `Sildim: ${gone.join(', ')}.` : 'O kayıt zaten silinmiş.';
+  }
+  await setPending(store, null); // baska konuya gecildi
+  return null;
+}
+
+/** Cevaptaki hafiza komutlarini isler; sesli cevabi degistirmesi gerekirse yeni metni dondurur. */
+async function applyKbActions(store, all, text, reply) {
+  const del = all.find((a) => a.type === 'kbdel');
+  if (del) {
+    const kb = await loadKb(store);
+    const found = del.ids.map((id) => kb.items.find((i) => i.id === id) || kb.docs.find((d) => d.id === id)).filter(Boolean);
+    if (!found.length) return { say: 'Hafızada böyle bir kayıt bulamadım.' };
+    await setPending(store, { op: 'del', ids: found.map((x) => x.id) });
+    return { say: `Şunu sileceğim: ${found.map((x) => `${x.title}${x.text ? ` (${preview(x.text)})` : ''}`).join('; ')}. Sileyim mi?` };
+  }
+  const add = all.find((a) => a.type === 'kbadd');
+  const ask = all.find((a) => a.type === 'kbask');
+  if (add && REMEMBER_RE.test(text)) {
+    const body = { kind: add.kind, title: add.title, text: add.text };
+    let item;
+    if (add.id) { try { item = await updateItem(store, add.id, body); } catch { item = null; } }
+    if (!item) item = await addItem(store, body);
+    return reply ? null : { say: `Hatırlayacağım: ${item.title}.` };
+  }
+  const offer = ask || add; // Adil istemeden eklenmek istenen bilgi: once sorulur
+  if (offer) {
+    await setPending(store, { op: 'add', item: { kind: offer.kind, title: offer.title, text: offer.text } });
+    const base = String(reply || '').replace(/\s*(Not ettim|Hatırlayacağım|Kaydettim)[^.!?]*[.!?]?\s*$/iu, '').trim();
+    if (/hat[ıi]rlayay[ıi]m\s+m[ıi]/iu.test(base)) return base === reply ? null : { say: base };
+    const extra = `Bunu hatırlayayım mı: ${offer.title || preview(offer.text, 60)}?`;
+    return { say: base ? `${base} ${extra}` : extra, extra };
+  }
+  return null;
 }
 
 // ---- Gunluk gundem --------------------------------------------------------
@@ -893,7 +984,8 @@ async function hear(store, config, wav, { active, screens, keep }, send = null) 
   if (lastReply && !containsWake(text) && echoesReply(text, lastReply)) return { text: '', addressed: false, echo: true, timing };
   // Cevaptan sonraki "Nerv"siz devam suresinde nezaket sozlerine (ya da yankiya benzeyen kisa parcalara) cevap verilmez
   const wake = containsWake(text);
-  let addressed = wake || (active && !isSmallTalk(text));
+  // "Hatirlayayim mi / sileyim mi" sorulduysa kisa "evet / hayir" da cevap sayilir
+  let addressed = wake || (active && (!isSmallTalk(text) || !!(await getPending(store))));
   send?.({ type: 'heard', text, addressed, wake, timing: { ...timing } });
   const memory = await loadMemory(store);
   let reply = null;

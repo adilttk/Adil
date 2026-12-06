@@ -98,7 +98,7 @@ test('ucretsiz modele kisisel bilgi gitmez', async () => {
   const realFetch = globalThis.fetch;
   const sent = [];
   globalThis.fetch = async (url, init) => {
-    if (String(url).endsWith('/models')) return Response.json({ data: [{ id: 'llama-3.3-70b-versatile' }] });
+    if (String(url).endsWith('/models')) return Response.json({ data: [{ id: 'llama-3.3-70b-versatile' }, { id: 'whisper-large-v3-turbo' }] });
     if (String(url).endsWith('/chat/completions')) { sent.push(JSON.parse(init.body)); return Response.json({ choices: [{ message: { content: 'Bilmiyorum.' } }] }); }
     throw new Error(`beklenmeyen ${url}`);
   };
@@ -132,4 +132,83 @@ test('bm25 ve parcalama', () => {
   const hit = bm25(pool, 'araba bakımı ne zaman');
   assert.equal(hit[0].source, 'y');
   assert.equal(bm25(pool, 'uçak bileti').length, 0);
+});
+
+test('sesle hatirla: yalnizca istenince eklenir, istenmeden eklenmek istenirse sorulur', async () => {
+  const calls = [];
+  let next = '';
+  fakeClaude(calls, () => next);
+  const store = makeStore();
+  next = 'Hatırlayacağım. [[HATIRLA tur=kisiler baslik="Kuzen Deniz" metin="Kuzen Deniz Ankara\'da mimar."]]';
+  let r = await api(store, 'POST', '/api/chat', { text: 'Nerv bunu hatırla: kuzenim Deniz Ankara\'da mimar' });
+  assert.equal(r.reply, 'Hatırlayacağım.');
+  let st = await api(store, 'GET', '/api/kb');
+  assert.deepEqual(st.items.map((i) => [i.kind, i.title, i.text]), [['kisiler', 'Kuzen Deniz', "Kuzen Deniz Ankara'da mimar."]]);
+
+  // Model kendiliginden eklemeye kalkarsa eklenmez, sorulur
+  next = 'Biraz dinlen. Not ettim. [[HATIRLA tur=not baslik="Yorgunluk" metin="Pazartesileri yorgun oluyor."]]';
+  r = await api(store, 'POST', '/api/chat', { text: 'Nerv bugün çok yoruldum' });
+  assert.equal(r.reply, 'Biraz dinlen. Bunu hatırlayayım mı: Yorgunluk?');
+  assert.equal((await api(store, 'GET', '/api/kb')).items.length, 1, 'kendiliginden eklenmedi');
+  const before = calls.length;
+  r = await api(store, 'POST', '/api/chat', { text: 'evet' });
+  assert.equal(r.reply, 'Hatırlayacağım: Yorgunluk.');
+  assert.equal(calls.length, before, 'onay modelsiz islenir');
+  assert.equal((await api(store, 'GET', '/api/kb')).items.length, 2);
+
+  // Model sorarak teklif eder, Adil hayir der
+  next = 'Güzel haber. Bunu hatırlayayım mı? [[HATIRLA_SOR tur=planlar baslik="Tatil" metin="Yazın Kaş\'a gitmeyi planlıyor."]]';
+  r = await api(store, 'POST', '/api/chat', { text: 'Nerv yazın Kaş\'a gideceğim galiba' });
+  assert.equal(r.reply, 'Güzel haber. Bunu hatırlayayım mı?');
+  r = await api(store, 'POST', '/api/chat', { text: 'hayır gerek yok' });
+  assert.equal(r.reply, 'Peki, vazgeçtim.');
+  assert.equal((await api(store, 'GET', '/api/kb')).items.length, 2);
+
+  // Kayit guncelleme
+  next = 'Düzelttim. [[HATIRLA kayit=k1 tur=kisiler baslik="Kuzen Deniz" metin="Kuzen Deniz İzmir\'de mimar."]]';
+  await api(store, 'POST', '/api/chat', { text: 'Nerv şunu kaydet: Deniz artık İzmir\'de' });
+  st = await api(store, 'GET', '/api/kb');
+  assert.equal(st.items.length, 2);
+  assert.equal(st.items[0].text, "Kuzen Deniz İzmir'de mimar.");
+});
+
+test('sesle unut: once ne silinecegi soylenir, onayla silinir', async () => {
+  const calls = [];
+  fakeClaude(calls, () => '[[UNUT kayit=k1]]');
+  const store = makeStore();
+  await api(store, 'POST', '/api/kb', { kind: 'kisiler', title: 'Kuzen Deniz', text: 'Kuzen Deniz mimar.' });
+  let r = await api(store, 'POST', '/api/chat', { text: 'Nerv Deniz hakkındaki bilgiyi sil' });
+  assert.equal(r.reply, 'Şunu sileceğim: Kuzen Deniz (Kuzen Deniz mimar.). Sileyim mi?');
+  assert.equal((await api(store, 'GET', '/api/kb')).items.length, 1, 'henuz silinmedi');
+  r = await api(store, 'POST', '/api/chat', { text: 'vazgeç' });
+  assert.equal(r.reply, 'Peki, vazgeçtim.');
+  await api(store, 'POST', '/api/chat', { text: 'Nerv Deniz bilgisini unut' });
+  r = await api(store, 'POST', '/api/chat', { text: 'evet sil' });
+  assert.equal(r.reply, 'Sildim: Kuzen Deniz.');
+  assert.equal((await api(store, 'GET', '/api/kb')).items.length, 0);
+
+  fakeClaude(calls, () => '[[UNUT kayit=k9]]');
+  r = await api(store, 'POST', '/api/chat', { text: 'Nerv uçak bilgisini sil' });
+  assert.equal(r.reply, 'Hafızada böyle bir kayıt bulamadım.');
+});
+
+test('sesli "evet" (Nerv demeden) bekleyen soruya cevap sayilir', async () => {
+  const calls = [];
+  fakeClaude(calls, () => 'Bunu hatırlayayım mı? [[HATIRLA_SOR tur=tercihler baslik="Çay" metin="Akşamları bitki çayı içer."]]');
+  const store = makeStore();
+  await api(store, 'POST', '/api/chat', { text: 'Nerv akşamları hep bitki çayı içerim' });
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async (url) => {
+    if (String(url).endsWith('/models')) return Response.json({ data: [{ id: 'whisper-large-v3-turbo' }] });
+    if (String(url).endsWith('/audio/transcriptions')) return Response.json({ text: 'Evet.' });
+    throw new Error(`beklenmeyen ${url}`);
+  };
+  try {
+    const res = await handle(new Request('http://x/api/hear?active=1', { method: 'POST', headers: { authorization: `Bearer ${PASS}` }, body: new Uint8Array(5000) }), store);
+    const out = await res.json();
+    assert.equal(out.addressed, true);
+    assert.equal(out.reply, 'Hatırlayacağım: Çay.');
+  } finally {
+    globalThis.fetch = realFetch;
+  }
 });
