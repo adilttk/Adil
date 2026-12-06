@@ -76,7 +76,7 @@ test('proje notu, arastirma isi, rapor, sesli duyuru ve harcama', async () => {
   assert.equal(p0.tools[0].type, 'web_search_20260209');
   assert.equal(p0.tools[0].max_uses, RESEARCH.maxUses);
   assert.equal(p0.fallbacks, 'default');
-  assert.match(p0.system, /Hedef: aylık 500 sipariş/, 'proje notlari baglam olarak verildi');
+  assert.match([].concat(p0.system).map((b) => b.text ?? b).join('\n'), /Hedef: aylık 500 sipariş/, 'proje notlari baglam olarak verildi');
 
   jobs = (await api(store, '/api/research')).jobs;
   assert.equal(jobs[0].status, 'bitti');

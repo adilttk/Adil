@@ -6,6 +6,7 @@ import { createHash, pbkdf2Sync, randomBytes, timingSafeEqual } from 'node:crypt
 import Anthropic from '@anthropic-ai/sdk';
 import { DriveError, driveStatus, saveDrive, authUrl, finishAuth, disconnectDrive, syncDrive, changesSpeech, readSpeech } from './drive.mjs';
 import { TtsError, ttsStatus, saveTts, synthesize } from './tts.mjs';
+import { KbError, kbContext, kbStatus, kbSettings, saveKbSettings, addItem, updateItem, addDoc, updateDoc, removeEntry, clearKb, exportKb, loadKb, docText } from './knowledge.mjs';
 
 const GROQ_BASE = () => globalThis.process?.env?.NERV_GROQ_BASE || 'https://api.groq.com/openai/v1';
 const HISTORY_TURNS = 40; // saklanan son mesaj sayisi
@@ -319,7 +320,8 @@ export const BUDGET = {
   searchStopAt: 45, // toplam buraya gelince arama kapanir
 };
 // claude-haiku-5-5 fiyatlari (USD / token), istem 100K token'i gecerse ikinci tarife.
-const PRICE = { in: 0.1e-6, out: 0.5e-6, inLong: 0.5e-6, outLong: 2.5e-6, search: 0.01 };
+// cacheRead: onbellekten okunan istem, taban fiyatin bu kati (yazma 1,25 kat).
+const PRICE = { in: 0.1e-6, out: 0.5e-6, inLong: 0.5e-6, outLong: 2.5e-6, search: 0.01, cacheRead: 0.1 };
 
 // Dusunme kademeleri. Basit sorular hizli modelde kalir; analiz, karar, plan, hesap ve
 // "neden / nasil / hangisi" sorulari dusunen modele, "derin dusun" denince en guclu modele gider.
@@ -327,8 +329,8 @@ const PRICE = { in: 0.1e-6, out: 0.5e-6, inLong: 0.5e-6, outLong: 2.5e-6, search
 // Dusunme token'lari cikti olarak faturalanir; harcama sayacina dahildir.
 export const TIERS = {
   hizli: { model: 'claude-haiku-5-5', effort: 'low', maxTokens: 4000, price: PRICE, search: 'web_search_20250305' },
-  dusun: { model: 'claude-sonnet-5-5', effort: 'medium', maxTokens: 8000, price: { in: 2e-6, out: 10e-6, inLong: 2e-6, outLong: 10e-6, search: 0.01 }, search: 'web_search_20260209' },
-  derin: { model: 'claude-opus-5-5', effort: 'high', maxTokens: 16000, price: { in: 4e-6, out: 20e-6, inLong: 4e-6, outLong: 20e-6, search: 0.01 }, search: 'web_search_20260209' },
+  dusun: { model: 'claude-sonnet-5-5', effort: 'medium', maxTokens: 8000, price: { in: 2e-6, out: 10e-6, inLong: 2e-6, outLong: 10e-6, search: 0.01, cacheRead: 0.05 }, search: 'web_search_20260209' },
+  derin: { model: 'claude-opus-5-5', effort: 'high', maxTokens: 16000, price: { in: 4e-6, out: 20e-6, inLong: 4e-6, outLong: 20e-6, search: 0.01, cacheRead: 0.05 }, search: 'web_search_20260209' },
 };
 
 const DEEP_RE = /(iyice|derin(lemesine|ce)?|enine boyuna|uzun uzun|ciddi ciddi|detayl[ıi]ca|etrafl[ıi]ca)\s+(bir\s+)?d[üu][şs][üu]n/iu;
@@ -358,7 +360,7 @@ export function usageCost(usage = {}, price = PRICE) {
   const pin = long ? price.inLong : price.in;
   const pout = long ? price.outLong : price.out;
   const tokens = (usage.input_tokens || 0) * pin + (usage.cache_creation_input_tokens || 0) * pin * 1.25
-    + (usage.cache_read_input_tokens || 0) * pin * 0.1 + (usage.output_tokens || 0) * pout;
+    + (usage.cache_read_input_tokens || 0) * pin * (price.cacheRead ?? 0.1) + (usage.output_tokens || 0) * pout;
   const searches = usage.server_tool_use?.web_search_requests || 0;
   return { total: tokens + searches * price.search, search: searches * price.search, searches };
 }
@@ -481,7 +483,7 @@ export const RESEARCH = {
   maxRounds: 4,
 };
 // claude-opus-5-5: $4 / $20 per MTok (tek tarife); yedek modele gecilirse $5 / $25 ile ihtiyatli hesap
-const RESEARCH_PRICE = { in: 4e-6, out: 20e-6, inLong: 4e-6, outLong: 20e-6, search: 0.01 };
+const RESEARCH_PRICE = { in: 4e-6, out: 20e-6, inLong: 4e-6, outLong: 20e-6, search: 0.01, cacheRead: 0.05 };
 const FALLBACK_PRICE = { in: 5e-6, out: 25e-6, inLong: 5e-6, outLong: 25e-6, search: 0.01 };
 
 const RESEARCH_PROMPT = `Sen Nerv'in araştırma birimisin. Adil için verilen konuyu web aramasıyla araştır ve Türkçe rapor yaz.
@@ -566,8 +568,11 @@ async function runResearchJob(store, config, job) {
     const spend = await getSpend(store);
     if (spend.total + RESEARCH.jobCapUsd > BUDGET.totalUsd) throw new Error(`Bu ayın ${BUDGET.totalUsd} dolarlık bütçesi araştırmaya yetmiyor.`);
     const proj = job.project ? (await loadProjects(store))[projectKey(job.project)] : null;
-    let system = `${RESEARCH_PROMPT}\n\nBugün: ${nowTR()}.`;
-    if (proj) system += `\n\n"${proj.name}" projesinin notları (bağlam):\n${proj.notes.slice(-30).map((n) => `[${n.t}] ${n.text}`).join('\n') || 'not yok'}`;
+    const kb = await kbContext(store, `${job.topic} ${job.project || ''}`, { maxChars: 12000 });
+    let volatile = `Bugün: ${nowTR()}.`;
+    if (proj) volatile += `\n\n"${proj.name}" projesinin notları (bağlam):\n${proj.notes.slice(-30).map((n) => `[${n.t}] ${n.text}`).join('\n') || 'not yok'}`;
+    if (kb.relevant) volatile += `\n\n${kb.relevant}`;
+    const system = cachedSystem(`${RESEARCH_PROMPT}${kb.core ? `\n\n${kb.core}` : ''}`, volatile);
     const client = makeClaude(config.anthropicKey);
     let msgs = [{ role: 'user', content: `Araştır: ${job.topic}` }];
     let cost = 0;
@@ -715,13 +720,36 @@ export function sentenceStream(emit) {
   };
 }
 
+/** Onbellekli sistem istemi: ilk blok (degismeyen) onbellege yazilir, ikinci blok her istekte degisir. */
+export function cachedSystem(stable, volatile) {
+  const blocks = [{ type: 'text', text: stable, cache_control: { type: 'ephemeral' } }];
+  if (volatile && volatile.trim()) blocks.push({ type: 'text', text: volatile });
+  return blocks;
+}
+
+const KB_SUMMARY_SYSTEM = 'Sen Nerv\'sin. Adil\'in kendi verdiği bir belgeyi, Nerv\'in kalıcı hafızası için özetlersin: önemli olgular, isimler, tarihler, sayılar ve kararlar. En fazla 150 kelime, düz Türkçe, yorum ekleme.';
+
+/** Uzun belgeyi eklenirken bir kez ozetler (harcamaya dahil). Claude yoksa ozet belgenin basindan alinir. */
+function kbSummarizer(store, config) {
+  return async (text) => {
+    const plan = await claudePlan(store, config);
+    if (!plan.claude) return '';
+    return replyWithClaude(store, config, KB_SUMMARY_SYSTEM, [{ role: 'user', content: `Belge:\n\n${text}` }], { maxTokens: 1500 });
+  };
+}
+
 const SILENT_RE = /\[\[\s*SESS[İI]Z\s*\]\]/iu;
 
 /** Adil'in Nerv'e soyledigi bir cumleye cevap uretir ve hafizaya yazar. */
 
 async function converse(store, config, text, memory, screens = 1, { followUp = false, onSentence = null, onTier = null } = {}) {
   const { history, journal } = memory;
-  let system = `${SYSTEM_PROMPT}\n\nŞu an: ${nowTR()} (Türkiye saati).\nAdil'in şu an kullandığı ekran sayısı: ${screens}.`;
+  // Istem iki parca: degismeyen onek (kurallar + Adil hakkinda bilgiler) onbellege girer,
+  // saat, ekran, gunluk gibi her istekte degisen kisim onun arkasina gelir.
+  const prevUser = [...history].reverse().find((m) => m.role === 'user')?.content || '';
+  const kb = await kbContext(store, `${text} ${prevUser}`);
+  let system = `Şu an: ${nowTR()} (Türkiye saati).\nAdil'in şu an kullandığı ekran sayısı: ${screens}.`;
+  if (kb.relevant) system += `\n\n${kb.relevant}`;
   const recent = journal.slice(-JOURNAL_CONTEXT);
   system += projectsContext(await loadProjects(store));
   const driveIndex = (await store.get('drive:index')) || [];
@@ -741,9 +769,11 @@ async function converse(store, config, text, memory, screens = 1, { followUp = f
   let firstAt = 0;
   // "Nerv"siz devam cumlelerinde akis yok: once [[SESSIZ]] olup olmadigi bilinmeli
   const stream = onSentence && !followUp ? sentenceStream((s) => { if (!firstAt) firstAt = Date.now(); onSentence(s); }) : null;
+  const stable = `${SYSTEM_PROMPT}${kb.core ? `\n\n${kb.core}` : ''}`;
+  // Ucretsiz modele (Groq) Adil'in kisisel bilgileri gitmez; yalnizca kurallar (ad ve hitap onlarin icinde)
   const raw = plan.claude
-    ? await replyWithClaude(store, config, system, messages, { search: plan.search, tier, onText: stream ? (d) => stream.push(d) : null })
-    : await replyWithGroq(config, system, messages);
+    ? await replyWithClaude(store, config, cachedSystem(stable, system), messages, { search: plan.search, tier, onText: stream ? (d) => stream.push(d) : null })
+    : await replyWithGroq(config, `${SYSTEM_PROMPT}\n\n${system.replace(kb.relevant, '').trim()}`, messages);
   const timing = { model: Date.now() - t0, tier: plan.claude ? tier : 'ucretsiz', ...(firstAt ? { first: firstAt - t0 } : {}) };
   if (followUp && SILENT_RE.test(raw)) return { reply: null, actions: [], notice, silent: true, timing };
   const { text: spoken, actions: all } = extractActions(String(raw).replace(SILENT_RE, ''));
@@ -1016,6 +1046,39 @@ export async function handle(req, store) {
     }
 
     if (path === '/api/memory' && req.method === 'GET') return json(await loadMemory(store));
+
+    // Kalici bilgi tabani ("Adil hakkinda")
+    if (path === '/api/kb' || path.startsWith('/api/kb/')) {
+      try {
+        const id = path.split('/')[3] === 'doc' ? path.split('/')[4] : path.split('/')[3];
+        const cleanId = String(id || '').replace(/[^a-z0-9]/gi, '');
+        if (path === '/api/kb' && req.method === 'GET') return json(await kbStatus(store));
+        if (path === '/api/kb' && req.method === 'POST') return json({ item: await addItem(store, await req.json().catch(() => ({}))) });
+        if (path === '/api/kb' && req.method === 'DELETE') {
+          if (url.searchParams.get('onay') !== 'hepsi') return json({ error: 'Hepsini silmek için onay gerekli.' }, 400);
+          await clearKb(store);
+          return json(await kbStatus(store));
+        }
+        if (path === '/api/kb/export' && req.method === 'GET') {
+          return new Response(JSON.stringify(await exportKb(store), null, 2), { headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', 'content-disposition': `attachment; filename="nerv-hafiza-${dayKey()}.json"` } });
+        }
+        if (path === '/api/kb/settings' && req.method === 'POST') return json({ settings: await saveKbSettings(store, await req.json().catch(() => ({}))) });
+        if (path === '/api/kb/doc' && req.method === 'POST') return json({ doc: await addDoc(store, await req.json().catch(() => ({})), kbSummarizer(store, config)) });
+        if (path.startsWith('/api/kb/doc/') && req.method === 'GET') {
+          const doc = (await loadKb(store)).docs.find((d) => d.id === cleanId);
+          return doc ? json({ ...doc, text: await docText(store, doc) }) : json({ error: 'Belge bulunamadı.' }, 404);
+        }
+        if (cleanId && req.method === 'PUT') {
+          const body = await req.json().catch(() => ({}));
+          if (cleanId.startsWith('b')) return json({ doc: await updateDoc(store, cleanId, body, kbSummarizer(store, config)) });
+          return json({ item: await updateItem(store, cleanId, body) });
+        }
+        if (cleanId && req.method === 'DELETE') { await removeEntry(store, cleanId); return json(await kbStatus(store)); }
+      } catch (e) {
+        if (e instanceof KbError) return json({ error: e.message }, e.status);
+        throw e;
+      }
+    }
 
     // Arastirmalar ve projeler
     if (path === '/api/research' && req.method === 'GET') return json({ jobs: (await store.get('research:index')) || [] });
