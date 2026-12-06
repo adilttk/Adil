@@ -306,6 +306,7 @@ function afterAuth() {
       speak: (t) => speak(t, { force: true }),
       openAgenda: () => { show('agenda'); loadAgenda(); },
       openReport,
+      openMemory: () => { $('open-settings').click(); setTimeout(() => $('set-kb').scrollIntoView({ behavior: 'smooth' }), 50); },
     });
   } else {
     panels.refresh();
@@ -1124,6 +1125,142 @@ $('set-drive-off').addEventListener('click', async () => {
 });
 window.addEventListener('focus', () => { if (!$('view-settings').hidden) showDrive(); });
 
+/** Ayarlar: kalici hafiza ("Adil hakkinda"). Icerik yalnizca Adil'in girdigi bilgilerdir. */
+const kbUi = { editing: null, kinds: {} };
+const jsonBody = (o) => ({ headers: { 'content-type': 'application/json' }, body: JSON.stringify(o) });
+function kbEl(tag, cls, text) {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text !== undefined) e.textContent = text;
+  return e;
+}
+function kbResetForm() {
+  kbUi.editing = null;
+  $('set-kb-title').value = '';
+  $('set-kb-text').value = '';
+  $('set-kb-add').textContent = 'Ekle';
+  $('set-kb-cancel').hidden = true;
+}
+async function showKb(msg) {
+  try {
+    const s = await api('/api/kb');
+    kbUi.kinds = s.kinds;
+    const sel = $('set-kb-kind');
+    if (!sel.options.length) for (const [k, v] of Object.entries(s.kinds)) { const o = kbEl('option', '', v); o.value = k; sel.append(o); }
+    $('set-kb-drive').checked = s.settings.useDrive;
+    if ($('set-kb-groq')) $('set-kb-groq').checked = s.settings.toGroq;
+    const size = s.items.length || s.docs.length ? `${s.items.length} kayıt, ${s.docs.length} belge · yaklaşık ${s.stats.approxTokens.toLocaleString('tr-TR')} token${s.stats.retrieval ? ' (uzun belgelerin yalnızca ilgili kısımları gönderilir)' : ''}.` : 'Henüz bilgi yok.';
+    $('set-kb-info').textContent = [msg, size].filter(Boolean).join(' ');
+    const list = [];
+    for (const [kind, label] of Object.entries(s.kinds)) {
+      const items = s.items.filter((i) => i.kind === kind);
+      if (!items.length) continue;
+      list.push(kbEl('li', 'kb-kind', label));
+      for (const i of items) list.push(kbRow(i.title, i.text, () => {
+        kbUi.editing = i.id;
+        $('set-kb-kind').value = i.kind;
+        $('set-kb-title').value = i.title;
+        $('set-kb-text').value = i.text;
+        $('set-kb-add').textContent = 'Kaydet';
+        $('set-kb-cancel').hidden = false;
+        $('set-kb-title').focus();
+      }, i.id));
+    }
+    if (s.docs.length) {
+      list.push(kbEl('li', 'kb-kind', 'Belgeler'));
+      for (const d of s.docs) list.push(kbRow(`${d.title} (${d.chars.toLocaleString('tr-TR')} karakter)`, d.summary, async () => {
+        const full = await api(`/api/kb/doc/${d.id}`);
+        $('set-kb-doc-box').open = true;
+        $('set-kb-doc-title').value = full.title;
+        $('set-kb-doc-text').value = full.text;
+        $('set-kb-doc-add').textContent = 'Belgeyi kaydet';
+        kbUi.editingDoc = d.id;
+      }, d.id));
+    }
+    $('set-kb-list').replaceChildren(...list);
+  } catch (err) {
+    $('set-kb-info').textContent = err.message;
+  }
+}
+function kbRow(title, text, onEdit, id) {
+  const li = kbEl('li');
+  const edit = kbEl('button', 'link mini-btn', 'Düzenle');
+  edit.addEventListener('click', () => Promise.resolve().then(onEdit).catch((e) => { $('set-kb-info').textContent = e.message; }));
+  const del = kbEl('button', 'link mini-btn', 'Sil');
+  del.addEventListener('click', async () => {
+    if (!confirm(`"${title}" silinsin mi?`)) return;
+    try { await api(`/api/kb/${id}`, { method: 'DELETE' }); showKb('Silindi.'); panels?.refresh('hafiza'); } catch (e) { $('set-kb-info').textContent = e.message; }
+  });
+  li.append(kbEl('b', '', title), edit, del, kbEl('div', 'kb-text', text));
+  return li;
+}
+$('set-kb-add').addEventListener('click', async () => {
+  const body = { kind: $('set-kb-kind').value, title: $('set-kb-title').value, text: $('set-kb-text').value };
+  try {
+    if (kbUi.editing) await api(`/api/kb/${kbUi.editing}`, { method: 'PUT', ...jsonBody(body) });
+    else await api('/api/kb', { method: 'POST', ...jsonBody(body) });
+    const was = kbUi.editing;
+    kbResetForm();
+    showKb(was ? 'Kaydedildi.' : 'Eklendi.');
+    panels?.refresh('hafiza');
+  } catch (err) {
+    $('set-kb-info').textContent = err.message;
+  }
+});
+$('set-kb-cancel').addEventListener('click', kbResetForm);
+$('set-kb-doc-add').addEventListener('click', async () => {
+  const btn = $('set-kb-doc-add');
+  const body = { title: $('set-kb-doc-title').value, text: $('set-kb-doc-text').value };
+  btn.disabled = true;
+  $('set-kb-info').textContent = 'Belge ekleniyor, uzunsa özetleniyor...';
+  try {
+    if (kbUi.editingDoc) await api(`/api/kb/${kbUi.editingDoc}`, { method: 'PUT', timeoutMs: 120000, ...jsonBody(body) });
+    else await api('/api/kb/doc', { method: 'POST', timeoutMs: 120000, ...jsonBody(body) });
+    const was = kbUi.editingDoc;
+    kbUi.editingDoc = null;
+    $('set-kb-doc-title').value = '';
+    $('set-kb-doc-text').value = '';
+    btn.textContent = 'Belgeyi ekle';
+    $('set-kb-doc-box').open = false;
+    showKb(was ? 'Belge kaydedildi.' : 'Belge eklendi.');
+    panels?.refresh('hafiza');
+  } catch (err) {
+    $('set-kb-info').textContent = err.message;
+  } finally {
+    btn.disabled = false;
+  }
+});
+$('set-kb-drive').addEventListener('change', async (e) => {
+  try { await api('/api/kb/settings', { method: 'POST', ...jsonBody({ useDrive: e.target.checked }) }); showKb('Kaydedildi.'); } catch (err) { $('set-kb-info').textContent = err.message; }
+});
+$('set-kb-export').addEventListener('click', async () => {
+  try {
+    const res = await fetch('/api/kb/export', { headers: { authorization: `Bearer ${state.password}` } });
+    if (!res.ok) throw new Error('Dışa aktarılamadı.');
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(await res.blob());
+    a.download = (res.headers.get('content-disposition') || '').match(/filename="([^"]+)"/)?.[1] || 'nerv-hafiza.json';
+    document.body.append(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+  } catch (err) {
+    $('set-kb-info').textContent = err.message;
+  }
+});
+$('set-kb-clear').addEventListener('click', async () => {
+  if (!confirm('Hafızadaki bütün kayıtlar ve belgeler kalıcı olarak silinsin mi? Önce "Hepsini dışa aktar" ile yedek alabilirsin.')) return;
+  if (!confirm('Bu geri alınamaz. Emin misin?')) return;
+  try {
+    await api('/api/kb?onay=hepsi', { method: 'DELETE' });
+    kbResetForm();
+    showKb('Hafıza boşaltıldı.');
+    panels?.refresh('hafiza');
+  } catch (err) {
+    $('set-kb-info').textContent = err.message;
+  }
+});
+
 /** Ayarlar: bilgisayar yardimcisinin durumu. */
 async function showPc() {
   try {
@@ -1168,6 +1305,7 @@ $('open-settings').addEventListener('click', () => {
   showPc();
   showDrive();
   showTts();
+  showKb();
   $('set-journal').checked = state.journal;
   $('set-barge').checked = state.bargeIn;
   $('set-barge-level').value = state.bargeLevel;
@@ -1226,18 +1364,18 @@ $('set-clear').addEventListener('click', async (e) => {
   if (btn.dataset.armed !== '1') {
     btn.dataset.armed = '1';
     btn.textContent = 'Emin misin? Silmek için tekrar dokun';
-    setTimeout(() => { btn.dataset.armed = ''; btn.textContent = 'Hafızayı sil'; }, 4000);
+    setTimeout(() => { btn.dataset.armed = ''; btn.textContent = 'Sohbet geçmişini sil'; }, 4000);
     return;
   }
   btn.dataset.armed = '';
   try {
     await api('/api/memory', { method: 'DELETE' });
     $('log').replaceChildren();
-    btn.textContent = 'Hafıza silindi';
+    btn.textContent = 'Sohbet geçmişi silindi';
   } catch (err) {
     btn.textContent = err.message;
   }
-  setTimeout(() => { btn.textContent = 'Hafızayı sil'; }, 2500);
+  setTimeout(() => { btn.textContent = 'Sohbet geçmişini sil'; }, 2500);
 });
 $('set-logout').addEventListener('click', () => {
   if (state.running) stop();

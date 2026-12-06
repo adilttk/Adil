@@ -15,6 +15,7 @@ export const TYPES = {
   arastirma: 'Araştırmalar',
   projeler: 'Projeler',
   raporlar: 'Raporlar',
+  hafiza: 'Hafıza',
   web: 'Web sayfası',
   bos: 'Boş',
 };
@@ -124,6 +125,7 @@ export function initPanels(ctx) {
       case 'arastirma': return poll(body, 10000, arastirma);
       case 'projeler': return poll(body, 30000, projeler);
       case 'raporlar': return poll(body, 60000, raporlar);
+      case 'hafiza': return poll(body, 120000, hafiza);
       case 'web': return web(body, cfg, title);
       default: body.append(el('p', 'note', 'Boş panel. Köşeden içerik seç.'));
         return null;
@@ -289,6 +291,28 @@ export function initPanels(ctx) {
       ul.append(li);
     }
     body.replaceChildren(ul);
+  }
+
+  async function hafiza(body) {
+    const s = await ctx.api('/api/kb');
+    const edit = el('button', 'link mini-btn', 'Düzenle');
+    edit.addEventListener('click', () => ctx.openMemory?.());
+    if (!s.items.length && !s.docs.length) {
+      body.replaceChildren(el('p', 'note', 'Hafıza boş. Ayarlar > Hafıza bölümünden ekle ya da "Nerv, bunu hatırla: ..." de.'), edit);
+      return;
+    }
+    const ul = el('ul', 'plain kb-list kb-panel');
+    for (const [kind, label] of Object.entries(s.kinds)) {
+      const items = s.items.filter((i) => i.kind === kind);
+      if (!items.length) continue;
+      ul.append(el('li', 'kb-kind', label));
+      for (const i of items) { const li = el('li'); li.append(el('b', '', i.title), el('div', 'kb-text', i.text)); ul.append(li); }
+    }
+    if (s.docs.length) {
+      ul.append(el('li', 'kb-kind', 'Belgeler'));
+      for (const d of s.docs) { const li = el('li'); li.append(el('b', '', d.title), el('div', 'kb-text', d.summary)); ul.append(li); }
+    }
+    body.replaceChildren(edit, ul);
   }
 
   function web(body, cfg, title) {
