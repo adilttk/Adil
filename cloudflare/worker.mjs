@@ -3,6 +3,7 @@
 import { DurableObject } from 'cloudflare:workers';
 import { handle, getAgenda, runPendingResearch, summarizer } from '../brain/core.mjs';
 import { syncDrive } from '../brain/drive.mjs';
+import { tyCheck } from '../brain/trendyol.mjs';
 
 export class NervStore extends DurableObject {
   async get(key) {
@@ -47,6 +48,8 @@ export default {
     ctx.waitUntil((async () => {
       const config = await store.get('config');
       if (!config) return;
+      // 10 dakikada bir: Trendyol'da yeni siparis / soru ve gonderilen urunlerin sonucu
+      if (event.cron === '*/10 * * * *') { await tyCheck(store).catch((e) => console.error('trendyol:', e.message)); return; }
       if (config.anthropicKey) await getAgenda(store, config).catch((e) => console.error('gundem:', e));
       if ((await store.get('drive'))?.refreshToken) await syncDrive(store, summarizer(store, config), { force: true }).catch((e) => console.error('drive:', e.message));
     })());

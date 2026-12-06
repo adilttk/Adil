@@ -6,6 +6,7 @@ import { createHash, pbkdf2Sync, randomBytes, timingSafeEqual } from 'node:crypt
 import Anthropic from '@anthropic-ai/sdk';
 import { DriveError, driveStatus, saveDrive, authUrl, finishAuth, disconnectDrive, syncDrive, changesSpeech, readSpeech } from './drive.mjs';
 import { TtsError, ttsStatus, saveTts, synthesize } from './tts.mjs';
+import { TyError, TY_ASK_RE, tyStatus, saveTy, removeTy, tyTest, tySnapshot, snapshotText, takeAnnouncements, searchCategories, searchBrands, categoryAttributes, cargoProviders, listDrafts, getDraft, newDraft, updateDraft, deleteDraft, draftFromText, draftSpeech, missingFields, validateDraft, prepareSend, submitDraft, readLog, checkBatches, saveImage, loadImage } from './trendyol.mjs';
 import { KbError, getPending, setPending, kbContext, kbStatus, kbSettings, saveKbSettings, addItem, updateItem, addDoc, updateDoc, removeEntry, clearKb, exportKb, loadKb, docText } from './knowledge.mjs';
 
 const GROQ_BASE = () => globalThis.process?.env?.NERV_GROQ_BASE || 'https://api.groq.com/openai/v1';
@@ -53,18 +54,20 @@ Kurallar:
   [[PC is=kilitle]]
   Dosya silme, taşıma, yazı yazma, komut çalıştırma, ödeme ve şifre işlerini yapamazsın; istenirse yapamadığını tek cümleyle söyle.
 - Ekran panelleri: Nerv ekranında üstte iki büyük panel (sol, sag) ve altta beş küçük panel (alt1 ... alt5, soldan sağa) var. Adil bir panelde bir şey göstermeni isterse:
-  [[PANEL yer=<sol|sag|alt1|alt2|alt3|alt4|alt5> icerik=<sohbet|gundem|saat|hava|doviz|harcama|bilgisayar|notlar|arastirma|projeler|raporlar|hafiza|web|bos> adres=<yalnızca web için tam https adresi>]]
+  [[PANEL yer=<sol|sag|alt1|alt2|alt3|alt4|alt5> icerik=<sohbet|gundem|saat|hava|doviz|harcama|bilgisayar|notlar|arastirma|projeler|raporlar|hafiza|trendyol|web|bos> adres=<yalnızca web için tam https adresi>]]
   Örnek: "sağ panelde YouTube'u aç" -> [[PANEL yer=sag icerik=web adres=https://www.youtube.com]].
 - Araştırma: Adil açıkça bir konuyu "araştır" derse (kısa bir bilgi sorusu değil, araştırma işi) cevabına [[ARASTIR konu="<konu>" proje="<söylediyse proje adı>"]] ekle; sesli kısımda yalnızca "Araştırıyorum, bitince haber veririm." de.
 - Kalıcı hafıza: Yukarıdaki "Adil hakkında bilinenler" Adil'in kendi verdiği bilgilerdir; sorulduğunda ve gerektiğinde bunlara dayan.
   Adil açıkça "bunu hatırla", "şunu not al", "aklında tut", "kaydet" derse (bir projeye not değil, kendisi ya da hayatı hakkında bir bilgi) cevabına [[HATIRLA tur=<kimlik|kisiler|projeler|planlar|tercihler|not> baslik="<kısa başlık>" metin="<hatırlanacak bilgi; tek başına okununca anlaşılır, tarih ve isimlerle>"]] ekle ve tek cümleyle onayla ("Hatırlayacağım." gibi). Var olan bir kaydı düzeltmek için aynı komuta kayit=<numara> ekle.
   Kendiliğinden hafızaya bilgi ekleme. Konuşmada kalıcı ve önemli görünen yeni bir bilgi geçerse en fazla "Bunu hatırlayayım mı?" diye sor ve cevabına [[HATIRLA_SOR tur=... baslik="..." metin="..."]] ekle; Adil evet derse sistem kaydeder.
   Adil "bunu unut", "X hakkındaki bilgiyi sil" derse ilgili kaydı bul ve yalnızca [[UNUT kayit=<numara>]] yaz (birden çoksa numaraları virgülle ayır). Neyin silineceğini sistem söyler ve onay ister. Eşleşen kayıt yoksa bunu tek cümleyle söyle.
+- Trendyol: Adil'in Trendyol mağazasıyla ilgili sorularda (sipariş, ciro, müşteri sorusu, stok, iade, ürün onayı) aşağıda "Trendyol mağazası" bölümü verilir; oradaki sayılarla kısa ve net cevap ver, verilmeyeni uydurma. Müşterilerin adı, adresi, telefonu sende yok; sorulursa göremediğini söyle.
+  Ürün açma: Adil Trendyol'da yeni ürün açmak isterse ya da açık taslağa bilgi verirse (fiyat, barkod, stok, renk, beden, desi, KDV...) yalnızca [[URUN_TASLAK metin="<Adil'in söylediği ürün bilgisi, eksiksiz>"]] yaz; yeni ve ayrı bir ürünse yeni=evet ekle. Taslağı ve eksikleri sistem söyler. Adil taslağı göndermeni isterse yalnızca [[URUN_GONDER]] yaz; özeti ve onay sorusunu sistem yapar, gönderimi yalnızca Adil'in onayı yapar. Fiyat ya da stok güncelleme, soru cevaplama, kargo bildirimi gibi başka Trendyol işlemlerini şu an yapamazsın; istenirse tek cümleyle söyle.
 - Projeler: Adil "X projesine şunu not et / ekle" derse [[NOT proje="<X>" metin="<not>"]] ekle ve "Not ettim." de. Proje notları aşağıda verilmişse sorulduğunda onlardan cevap ver.
 - Drive raporları: Adil Google Drive'daki proje raporlarında ne değiştiğini sorarsa ("projelerde ne değişti", "raporlarda yeni ne var") yalnızca [[DRIVE is=degisenler]] yaz. Bir projenin son raporunu okumanı isterse yalnızca [[DRIVE is=oku proje="<proje adı>"]] yaz. Bu iki durumda başka bir şey yazma; cevabı sistem okur.
 - "Son duyduklarım" bölümü Adil'in sana seslenmeden söyledikleridir. Bunları yalnızca bağlam olarak kullan, kendiliğinden yorumlama.`;
 
-const ACTION_RE = /\[\[\s*(AC|AÇ|KAPAT|PC|PANEL|ARASTIR|ARAŞTIR|NOT|DRIVE|HATIRLA_SOR|HATIRLA|UNUT)\b([^\]]*)\]\]/giu;
+const ACTION_RE = /\[\[\s*(AC|AÇ|KAPAT|PC|PANEL|ARASTIR|ARAŞTIR|NOT|DRIVE|HATIRLA_SOR|HATIRLA|UNUT|URUN_TASLAK|URUN_GONDER|ÜRÜN_TASLAK|ÜRÜN_GÖNDER)\b([^\]]*)\]\]/giu;
 const PLACES = new Set(['tam', 'sol', 'sag', 'ust', 'alt', 'sol-ust', 'sag-ust', 'sol-alt', 'sag-alt']);
 const ascii = (s) => String(s || '').toLocaleLowerCase('tr').replace(/ğ/g, 'g').replace(/ü/g, 'u').replace(/ş/g, 's').replace(/ı/g, 'i').replace(/ö/g, 'o').replace(/ç/g, 'c');
 
@@ -118,6 +121,15 @@ export function extractActions(reply) {
       const what = ascii(get('is') || '');
       if (what.startsWith('oku')) { const project = quoted('proje'); if (project) actions.push({ type: 'drive', do: 'oku', project: project.slice(0, 80) }); }
       else actions.push({ type: 'drive', do: 'degisenler' });
+      return '';
+    }
+    if (/^[uü]r[uü]n_ta/iu.test(verb)) {
+      const text = quoted('metin');
+      if (text) actions.push({ type: 'tydraft', text: text.slice(0, 4000), fresh: /^(evet|e)$/i.test(get('yeni') || '') });
+      return '';
+    }
+    if (/^[uü]r[uü]n_g/iu.test(verb)) {
+      actions.push({ type: 'tysend' });
       return '';
     }
     if (/^hat[iı]rla/iu.test(verb)) {
@@ -771,6 +783,11 @@ async function converse(store, config, text, memory, screens = 1, { followUp = f
   const kb = await kbContext(store, `${text} ${prevUser}`);
   let system = `Şu an: ${nowTR()} (Türkiye saati).\nAdil'in şu an kullandığı ekran sayısı: ${screens}.`;
   if (kb.relevant) system += `\n\n${kb.relevant}`;
+  // Trendyol sorusunda guncel ozet (kisisel veri icermez)
+  if (TY_ASK_RE.test(`${text} ${prevUser}`) && (await tyStatus(store)).configured) {
+    const snap = await tySnapshot(store).catch((e) => ({ configured: true, at: Date.now(), errors: { trendyol: e.message } }));
+    system += `\n\n${snapshotText(snap)}`;
+  }
   const recent = journal.slice(-JOURNAL_CONTEXT);
   system += projectsContext(await loadProjects(store));
   const driveIndex = (await store.get('drive:index')) || [];
@@ -809,7 +826,9 @@ async function converse(store, config, text, memory, screens = 1, { followUp = f
     reply = [...stream.sent, tail].filter(Boolean).join(' ');
   }
   const pc = all.filter((a) => a.type === 'pc');
-  const actions = all.filter((a) => !['pc', 'research', 'note', 'drive', 'kbadd', 'kbask', 'kbdel'].includes(a.type));
+  const actions = all.filter((a) => !['pc', 'research', 'note', 'drive', 'kbadd', 'kbask', 'kbdel', 'tydraft', 'tysend'].includes(a.type));
+  const tySaid = await applyTyActions(store, config, all, actions);
+  if (tySaid) { reply = tySaid; rest = tySaid; }
   const kbSaid = await applyKbActions(store, all, text, reply);
   if (kbSaid) {
     // Akisla okunmus cumleler tekrar okunmasin: yalnizca eklenen soru kalir
@@ -856,6 +875,39 @@ const NO_RE = /^\s*(n[eö]r[vf]\W*)?(hay[ıi]r|vazge[çc]|iptal|silme|ekleme|kay
 const YES_ADD_RE = /^\s*(n[eö]r[vf]\W*)?(evet|olur|tamam|ekle|kaydet|hat[ıi]rla|aynen|elbette|tabii|l[üu]tfen)/iu;
 const YES_DEL_RE = /^\s*(n[eö]r[vf]\W*)?(evet|olur|tamam|sil|onayl[ıi]yorum|aynen|elbette|tabii|unut)/iu;
 
+const YES_SEND_RE = /^\s*(n[eö]r[vf]\W*)?(evet|onayl[ıi]yorum|onayla|onay|g[öo]nder|tamam|olur)/iu;
+
+/** Urun taslagi komutlari. Model gonderemez: [[URUN_GONDER]] yalnizca onay sorusu dogurur. */
+async function applyTyActions(store, config, all, actions) {
+  const draft = all.find((a) => a.type === 'tydraft');
+  const send = all.find((a) => a.type === 'tysend');
+  if (!draft && !send) return null;
+  try {
+    if (draft) {
+      const d = await draftFromText(store, draft.text, tyExtractor(store, config), { fresh: draft.fresh });
+      actions.push({ type: 'trendyol', draft: d.id });
+      if (!send) return draftSpeech(d);
+    }
+    const id = await store.get('ty:current');
+    if (!id) return 'Açık bir ürün taslağı yok. Önce ürünü anlat.';
+    const prep = await prepareSend(store, id);
+    await setPending(store, { op: 'tysend', draftId: id, token: prep.token });
+    return `Trendyol'a gönderilecek: ${prep.summary}. Onaylıyor musun?`;
+  } catch (e) {
+    if (e instanceof TyError) return e.message;
+    throw e;
+  }
+}
+
+/** Taslak cikarimi icin model (dusunen kademe; harcamaya yazilir). */
+function tyExtractor(store, config) {
+  return async (system, user) => {
+    const plan = await claudePlan(store, config);
+    if (!plan.claude) throw new TyError('Ürün taslağını sesle çıkarmak için Claude gerekli (bütçe dolmuş ya da anahtar yok). Trendyol panelinden elle doldurabilirsin.');
+    return replyWithClaude(store, config, system, [{ role: 'user', content: user }], { tier: 'dusun', maxTokens: 4000, keepLines: true });
+  };
+}
+
 const preview = (t, n = 90) => { const x = String(t || '').replace(/\s+/g, ' ').trim(); return x.length > n ? `${x.slice(0, n)}…` : x; };
 
 async function answerPending(store, text) {
@@ -863,6 +915,16 @@ async function answerPending(store, text) {
   if (!p) return null;
   const short = String(text).trim().split(/\s+/).length <= 7;
   if (short && NO_RE.test(text)) { await setPending(store, null); return 'Peki, vazgeçtim.'; }
+  if (short && p.op === 'tysend' && YES_SEND_RE.test(text)) {
+    await setPending(store, null);
+    try {
+      await submitDraft(store, p.draftId, p.token, { via: 'ses' });
+      return "Trendyol'a gönderdim. Sonucu gelince haber veririm.";
+    } catch (e) {
+      if (e instanceof TyError) return e.message;
+      throw e;
+    }
+  }
   if (short && p.op === 'add' && YES_ADD_RE.test(text)) {
     await setPending(store, null);
     const item = await addItem(store, p.item);
@@ -1095,6 +1157,13 @@ export async function handle(req, store) {
       }
     }
 
+    // Urun gorselleri herkese acik (Trendyol bu adresten ceker); adres tahmin edilemez
+    if (path.startsWith('/api/img/') && req.method === 'GET') {
+      const img = await loadImage(store, path.slice('/api/img/'.length));
+      if (!img) return new Response('yok', { status: 404 });
+      return new Response(img.bytes, { headers: { 'content-type': img.type, 'cache-control': 'public, max-age=31536000, immutable', 'x-content-type-options': 'nosniff' } });
+    }
+
     const auth = await checkPassword(store, config, req);
     if (auth.locked) return lockedError(auth.locked);
     if (!auth.ok) return json({ error: 'Şifre yanlış.' }, 401);
@@ -1140,6 +1209,49 @@ export async function handle(req, store) {
     }
 
     if (path === '/api/memory' && req.method === 'GET') return json(await loadMemory(store));
+
+    // Trendyol (tek magaza): okuma + yalnizca onayli urun acma
+    if (path === '/api/trendyol' || path.startsWith('/api/trendyol/')) {
+      try {
+        const seg = path.split('/').slice(3);
+        const body = async () => req.json().catch(() => ({}));
+        if (path === '/api/trendyol' && req.method === 'GET') {
+          const status = await tyStatus(store);
+          const snapshot = status.configured ? await tySnapshot(store, { force: url.searchParams.get('yenile') === '1' }) : null;
+          if (status.configured && (await listDrafts(store)).some((x) => x.status === 'gönderildi')) await checkBatches(store).catch(() => {});
+          return json({ status, snapshot, drafts: await listDrafts(store), log: (await readLog(store)).slice(0, 30) });
+        }
+        if (path === '/api/trendyol' && req.method === 'DELETE') { await removeTy(store); return json({ status: await tyStatus(store) }); }
+        if (path === '/api/trendyol/settings' && req.method === 'POST') return json({ status: await saveTy(store, await body()) });
+        if (path === '/api/trendyol/test' && req.method === 'POST') return json({ ...(await tyTest(store)), status: await tyStatus(store) });
+        if (path === '/api/trendyol/announce' && req.method === 'GET') return json(await takeAnnouncements(store));
+        if (path === '/api/trendyol/categories' && req.method === 'GET') return json({ categories: await searchCategories(store, url.searchParams.get('q') || '') });
+        if (seg[0] === 'categories' && seg[2] === 'attributes' && req.method === 'GET') return json({ attributes: await categoryAttributes(store, seg[1]) });
+        if (path === '/api/trendyol/brands' && req.method === 'GET') return json({ brands: await searchBrands(store, url.searchParams.get('q') || '') });
+        if (path === '/api/trendyol/cargo' && req.method === 'GET') return json({ providers: await cargoProviders(store) });
+        if (path === '/api/trendyol/log' && req.method === 'GET') return json({ log: await readLog(store) });
+        if (path === '/api/trendyol/images' && req.method === 'POST') return json(await saveImage(store, new Uint8Array(await req.arrayBuffer()), url.origin));
+        if (path === '/api/trendyol/drafts' && req.method === 'GET') return json({ drafts: await listDrafts(store) });
+        if (path === '/api/trendyol/drafts' && req.method === 'POST') {
+          const b = await body();
+          const d = b.text ? await draftFromText(store, String(b.text).slice(0, 4000), tyExtractor(store, config), { fresh: true }) : await newDraft(store);
+          return json({ draft: d, missing: missingFields(d), errors: validateDraft(d) });
+        }
+        if (seg[0] === 'drafts' && seg[1]) {
+          const id = seg[1];
+          if (!seg[2] && req.method === 'GET') { const d = await getDraft(store, id); const { sendToken, ...pub } = d; return json({ draft: pub, missing: missingFields(d), errors: validateDraft(d) }); }
+          if (!seg[2] && req.method === 'PUT') { const d = await updateDraft(store, id, await body()); const { sendToken, ...pub } = d; return json({ draft: pub, missing: missingFields(d), errors: validateDraft(d) }); }
+          if (!seg[2] && req.method === 'DELETE') { await deleteDraft(store, id); return json({ drafts: await listDrafts(store) }); }
+          if (seg[2] === 'fill' && req.method === 'POST') { const d = await draftFromText(store, String((await body()).text || '').slice(0, 4000), tyExtractor(store, config), { draftId: id }); const { sendToken, ...pub } = d; return json({ draft: pub, missing: missingFields(d), errors: validateDraft(d) }); }
+          // Ekrandaki "Trendyol'a gonder": once belirtec + ozet, Adil onaylayinca gonderim
+          if (seg[2] === 'prepare' && req.method === 'POST') return json(await prepareSend(store, id));
+          if (seg[2] === 'send' && req.method === 'POST') { const d = await submitDraft(store, id, String((await body()).token || ''), { via: 'ekran' }); return json({ draft: { ...d, sendToken: undefined } }); }
+        }
+      } catch (e) {
+        if (e instanceof TyError) return json({ error: e.message }, e.status);
+        throw e;
+      }
+    }
 
     // Kalici bilgi tabani ("Adil hakkinda")
     if (path === '/api/kb' || path.startsWith('/api/kb/')) {
