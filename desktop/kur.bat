@@ -20,6 +20,8 @@ set "DEST=%LOCALAPPDATA%\NervPC"
 if not exist "%DEST%" mkdir "%DEST%"
 copy /y "%~dp0nerv-pc.mjs" "%DEST%\nerv-pc.mjs" >nul
 copy /y "%~dp0kopru.mjs" "%DEST%\kopru.mjs" >nul
+copy /y "%~dp0izin.mjs" "%DEST%\izin.mjs" >nul
+copy /y "%~dp0izin-mcp.mjs" "%DEST%\izin-mcp.mjs" >nul
 copy /y "%~dp0baslat.bat" "%DEST%\baslat.bat" >nul
 copy /y "%~dp0durdur.bat" "%DEST%\durdur.bat" >nul
 
@@ -53,6 +55,14 @@ set "KDIR="
 set /p "KDIR=Claude'un okuyacagi klasor (bos birakirsan: %KOPRU%): "
 if not "%KDIR%"=="" set "KOPRU=%KDIR%"
 node "%DEST%\nerv-pc.mjs" kopru "%KOPRU%"
+
+echo.
+echo  Is modu (istege bagli, yalnizca kendi sunucun/bilgisayarin icin)
+echo  Acilirsa Claude calisma klasorunde dosya olusturup duzenler; komut, silme,
+echo  gonderme gibi isler her seferinde Nerv ekraninda senin onayini bekler.
+set "ISMODU="
+set /p "ISMODU=Is modunu simdi acmak ister misin? (E/H): "
+if /i "%ISMODU%"=="E" node "%DEST%\nerv-pc.mjs" is-modu ac "%KOPRU%"
 
 rem Bilgisayar acilinca kucuk pencerede baslasin; masaustune "Nerv PC Durdur" kisayolu
 powershell -NoProfile -Command "$s=New-Object -ComObject WScript.Shell; $l=$s.CreateShortcut([Environment]::GetFolderPath('Startup')+'\Nerv PC.lnk'); $l.TargetPath='%DEST%\baslat.bat'; $l.WorkingDirectory='%DEST%'; $l.WindowStyle=7; $l.Save(); $d=$s.CreateShortcut([Environment]::GetFolderPath('Desktop')+'\Nerv PC Durdur.lnk'); $d.TargetPath='%DEST%\durdur.bat'; $d.WorkingDirectory='%DEST%'; $d.Save()"

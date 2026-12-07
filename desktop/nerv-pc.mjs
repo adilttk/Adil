@@ -6,6 +6,7 @@
 //   node nerv-pc.mjs                                           calistir
 //   node nerv-pc.mjs --kuru                                    hicbir sey yapmadan ne yapacagini yazar
 //   node nerv-pc.mjs kopru <klasor>                            Claude koprusunun okuyacagi tek klasor
+//   node nerv-pc.mjs is-modu ac <klasor...> | kapat              is modunun yerel onayi
 //   node nerv-pc.mjs durdur                                    calisan yardimciyi durdurur
 //
 // Claude koprusu (kopru.mjs): Nerv'den gelen soruyu bu bilgisayardaki Claude Code'a salt okunur sorar.
@@ -16,7 +17,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { createBridge } from './kopru.mjs';
+import { createBridge, checkWorkDirs } from './kopru.mjs';
 
 export const HOME_DIR = process.env.NERV_PC_DIR || path.join(process.env.LOCALAPPDATA || os.homedir(), 'NervPC');
 const CONFIG = path.join(HOME_DIR, 'config.json');
@@ -219,6 +220,30 @@ async function main(argv) {
     console.log(`Claude köprüsü klasörü: ${dir}`);
     return;
   }
+  if (cmd === 'is-modu') {
+    // Is modunun YEREL onayi. Nerv Ayarlar'daki onay da gerekir; ikisi birden yoksa calismaz.
+    const cfg = readConfig();
+    if (!cfg) throw new Error('Önce eşleştir.');
+    if (a1 === 'kapat') {
+      fs.writeFileSync(CONFIG, JSON.stringify({ ...cfg, workMode: false }, null, 2));
+      log({ olay: 'is-modu', acik: false });
+      console.log('İş modu bu makinede kapatıldı. Köprü salt okunur çalışır.');
+      return;
+    }
+    if (a1 !== 'ac') throw new Error('Kullanım: node nerv-pc.mjs is-modu ac <klasör> [klasör...]  |  is-modu kapat');
+    const dirs = checkWorkDirs(argv.slice(2).length ? argv.slice(2) : [cfg.bridgeDir].filter(Boolean), { helperDir: HOME_DIR });
+    console.log('İŞ MODU: Claude bu makinede şu klasörlerde dosya oluşturup düzenleyebilecek:');
+    for (const d of dirs) console.log(`  ${d}`);
+    console.log('Komut çalıştırma, klasör dışına yazma, silme, gönderme gibi işler her seferinde Nerv ekranında senin onayını bekler.');
+    const rl = (await import('node:readline')).createInterface({ input: process.stdin, output: process.stdout });
+    const answer = await new Promise((r) => rl.question('Açmak için büyük harflerle EVET yaz: ', r));
+    rl.close();
+    if (answer.trim() !== 'EVET') { console.log('Açılmadı.'); return; }
+    fs.writeFileSync(CONFIG, JSON.stringify({ ...cfg, workMode: true, workDirs: dirs }, null, 2));
+    log({ olay: 'is-modu', acik: true, klasorler: dirs });
+    console.log('Bu makinede iş modu açıldı. Nerv › Ayarlar › Bilgisayar yardımcısı bölümünde bu makine için de açman gerekir. Yardımcıyı yeniden başlat.');
+    return;
+  }
   if (cmd === 'durdur') {
     fs.writeFileSync(STOP, 'durdur');
     console.log('Durdurma isteği bırakıldı; yardımcı birkaç saniye içinde kapanır.');
@@ -230,9 +255,13 @@ async function main(argv) {
   try { fs.unlinkSync(STOP); } catch { /* yoksa sorun yok */ }
   process.title = 'Nerv PC Yardimcisi';
   log({ olay: 'basladi', server: cfg.server, kuru: dry });
-  const bridge = createBridge({ cfg, log });
+  const bridge = createBridge({
+    cfg, log, helperDir: HOME_DIR,
+    // Is modu onaylari: yardimci yalnizca ister ve sonucu okur; karari Nerv sayfasi verir
+    approvals: { request: (b) => call(cfg, '/api/pc/approval', b), status: (id) => call(cfg, `/api/pc/approval?id=${encodeURIComponent(id)}`) },
+  });
   // Kopru bilgisi Nerv'e bildirilir (klasor ayarli mi); soru icerigi degil
-  await call(cfg, '/api/pc/hello', { bridge: { dir: cfg.bridgeDir ? path.basename(cfg.bridgeDir) : null, ready: !!(cfg.bridgeDir && fs.existsSync(cfg.bridgeDir)) } }).catch(() => {});
+  await call(cfg, '/api/pc/hello', { bridge: { dir: cfg.bridgeDir ? path.basename(cfg.bridgeDir) : null, ready: !!(cfg.bridgeDir && fs.existsSync(cfg.bridgeDir)), work: cfg.workMode === true, workDirs: (cfg.workDirs || []).map((d) => path.basename(d)) } }).catch(() => {});
   let wait = POLL_MS;
   for (;;) {
     if (fs.existsSync(STOP)) {

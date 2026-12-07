@@ -23,3 +23,5 @@ Günlük: `%LOCALAPPDATA%\NervPC\nerv-pc.log` (her komut ve sonucu).
 Deneme: `node nerv-pc.mjs --kuru` hiçbir şey yapmadan ne yapacağını yazar.
 
 Bulut Windows sunucuya taşımak için aynı klasörü oraya kopyalayıp `kur.bat` çalıştırmak yeter.
+
+İş modu (`izin.mjs`, `izin-mcp.mjs`, isteğe bağlı, makine başına): Claude çalışma klasörlerinde yazabilir; komut, silme, gönderme gibi işler kurala göre Nerv ekranında Adil'in onayına gider. Hem Nerv Ayarlar'da hem makinede (`node nerv-pc.mjs is-modu ac <klasör>`) açılmadıkça çalışmaz. Ayrıntı: ../KOPRU-KURULUM.md "Sunucuda iş modu".

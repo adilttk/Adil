@@ -7,8 +7,8 @@ import Anthropic from '@anthropic-ai/sdk';
 import { DriveError, driveStatus, saveDrive, authUrl, finishAuth, disconnectDrive, syncDrive, changesSpeech, readSpeech } from './drive.mjs';
 import { TtsError, ttsStatus, saveTts, synthesize } from './tts.mjs';
 import { TyError, TY_ASK_RE, tyStatus, saveTy, removeTy, tyTest, tySnapshot, snapshotText, takeAnnouncements, searchCategories, searchBrands, categoryAttributes, cargoProviders, listDrafts, getDraft, newDraft, updateDraft, deleteDraft, draftFromText, draftSpeech, missingFields, validateDraft, prepareSend, submitDraft, readLog, checkBatches, saveImage, loadImage } from './trendyol.mjs';
-import { devices, deviceFromRequest, pairDevice, removeDevice, setActive, queuePc, takeQueue, deviceHello, pcStatus } from './devices.mjs';
-import { BridgeError, bridgeSettings, saveBridgeSettings, bridgeStatus, startBridge, bridgePart, bridgeRead, cancelBridge, newTopic, helloInfo, bridgeIntent } from './bridge.mjs';
+import { devices, deviceFromRequest, pairDevice, removeDevice, setActive, queuePc, takeQueue, deviceHello, pcStatus, setWorkMode, removeRule } from './devices.mjs';
+import { BridgeError, bridgeSettings, saveBridgeSettings, bridgeStatus, startBridge, bridgePart, bridgeRead, cancelBridge, newTopic, helloInfo, bridgeIntent, createApproval, approvalStatus, decideApproval, answerApproval, pendingApprovals } from './bridge.mjs';
 import { KbError, getPending, setPending, kbContext, kbStatus, kbSettings, saveKbSettings, addItem, updateItem, addDoc, updateDoc, removeEntry, clearKb, exportKb, loadKb, docText } from './knowledge.mjs';
 
 const GROQ_BASE = () => globalThis.process?.env?.NERV_GROQ_BASE || 'https://api.groq.com/openai/v1';
@@ -744,7 +744,7 @@ const SILENT_RE = /\[\[\s*SESS[İI]Z\s*\]\]/iu;
 
 /** Adil'in Nerv'e soyledigi bir cumleye cevap uretir ve hafizaya yazar. */
 
-async function converse(store, config, text, memory, screens = 1, { followUp = false, onSentence = null, onTier = null } = {}) {
+async function converse(store, config, text, memory, screens = 1, { followUp = false, onSentence = null, onTier = null, via = 'yazi', speakerOk = false } = {}) {
   const { history, journal } = memory;
   // Kopru bagli degilken "ben cevaplayayim mi?" sorusuna evet: bekleyen soru normal beyinle cevaplanir
   let skipBridge = false;
@@ -759,6 +759,12 @@ async function converse(store, config, text, memory, screens = 1, { followUp = f
   if (answered) {
     await saveTurn(store, history, text, answered);
     return { reply: answered, rest: answered, actions: [], notice: null, timing: { model: 0, tier: 'hafiza' } };
+  }
+  // Is modu onay sorusuna cevap: modelsiz, kuralla. "Her seferinde sor" kademesi sesle yalnizca profil dogrulanirsa.
+  const approved = skipBridge ? null : await answerApproval(store, text, { via, speakerOk });
+  if (approved) {
+    await saveTurn(store, history, text, approved);
+    return { reply: approved, rest: approved, actions: [{ type: 'bridge', status: true }], notice: null, timing: { model: 0, tier: 'kopru' } };
   }
   // Claude koprusu komutlari (ve kopru modu acikken her soru) bilgisayardaki Claude'a gider
   const bridged = skipBridge ? null : await bridgeTurn(store, text, history);
@@ -1083,7 +1089,7 @@ function agendaSpeech(agenda) {
  * Ses parcasini yaziya cevirir; Nerv'e seslenildiyse cevap uretir.
  * send verilirse ara olaylar (duyulan metin, cumleler) akisla gonderilir.
  */
-async function hear(store, config, wav, { active, screens, keep }, send = null) {
+async function hear(store, config, wav, { active, screens, keep, speakerOk = false }, send = null) {
   const tStt = Date.now();
   const text = await transcribe(config, wav);
   const timing = { stt: Date.now() - tStt };
@@ -1093,7 +1099,7 @@ async function hear(store, config, wav, { active, screens, keep }, send = null) 
   // Cevaptan sonraki "Nerv"siz devam suresinde nezaket sozlerine (ya da yankiya benzeyen kisa parcalara) cevap verilmez
   const wake = containsWake(text);
   // "Hatirlayayim mi / sileyim mi" sorulduysa kisa "evet / hayir" da cevap sayilir
-  let addressed = wake || (active && (!isSmallTalk(text) || !!(await getPending(store))));
+  let addressed = wake || (active && (!isSmallTalk(text) || !!(await getPending(store)) || (await pendingApprovals(store)).length > 0));
   send?.({ type: 'heard', text, addressed, wake, timing: { ...timing } });
   const memory = await loadMemory(store);
   let reply = null;
@@ -1111,6 +1117,8 @@ async function hear(store, config, wav, { active, screens, keep }, send = null) 
       followUp: !wake,
       onSentence: send ? (s) => send({ type: 'say', text: s }) : null,
       onTier: send ? (tier) => send({ type: 'tier', tier }) : null,
+      via: 'ses',
+      speakerOk,
     }));
     Object.assign(timing, t);
     if (silent) addressed = false; // Nerv'e soylenmemis: cevap yok, gunluge yazilir
@@ -1170,10 +1178,11 @@ export async function handle(req, store) {
     if (!config) return json({ error: 'Kurulum yapılmamış.' }, 409);
 
     // Bilgisayar yardimcisinin kendi uc noktalari: sifre degil cihaz anahtari ister
-    if (['/api/pc/poll', '/api/pc/result', '/api/pc/hello', '/api/pc/bridge'].includes(path)) {
+    if (['/api/pc/poll', '/api/pc/result', '/api/pc/hello', '/api/pc/bridge', '/api/pc/approval'].includes(path)) {
       const dev = await deviceFromRequest(store, req);
       if (!dev) return json({ error: 'Cihaz anahtarı geçersiz.' }, 401);
       if (path === '/api/pc/poll' && req.method === 'GET') return json({ commands: await takeQueue(store, dev) });
+      if (path === '/api/pc/approval' && req.method === 'GET') return json(await approvalStatus(store, dev, url.searchParams.get('id') || ''));
       if (req.method !== 'POST') return json({ error: 'Bulunamadı.' }, 404);
       const body = await req.json().catch(() => ({}));
       if (path === '/api/pc/result') {
@@ -1182,6 +1191,7 @@ export async function handle(req, store) {
         return json({ ok: true });
       }
       if (path === '/api/pc/hello') { await deviceHello(store, dev, helloInfo(body)); return json({ ok: true }); }
+      if (path === '/api/pc/approval') return json(await createApproval(store, dev, body));
       return json(await bridgePart(store, body, dev.id));
     }
 
@@ -1216,6 +1226,8 @@ export async function handle(req, store) {
         active: url.searchParams.get('active') === '1',
         screens: Math.min(9, Math.max(1, Number(url.searchParams.get('screens')) || 1)),
         keep: url.searchParams.get('journal') !== '0',
+        // Sayfa, sesi kayitli profille karsilastirdi ve esigi gecti (Nerv'in kendi sesi/yankisi gonderilmez)
+        speakerOk: url.searchParams.get('spk') === '1',
       };
       if (!/ndjson/.test(req.headers.get('accept') || '')) return json(await hear(store, config, wav, opts));
       // Akis: once duyulan metin, sonra cevap cumle cumle, en sonda kalan her sey
@@ -1416,6 +1428,17 @@ export async function handle(req, store) {
       try { await setActive(store, String(body.id || '')); } catch (e) { return json({ error: e.message }, 404); }
       return json(await pcStatus(store));
     }
+    // Is modu: makine basina, sifre yeniden girilerek acilir (sayfada onay penceresi de var)
+    if (path === '/api/pc/mode' && req.method === 'POST') {
+      const body = await req.json().catch(() => ({}));
+      if (body.work === true && !passwordOk(config, String(body.password || ''))) return json({ error: 'Şifre yanlış; iş modu açılmadı.' }, 403);
+      try { await setWorkMode(store, String(body.id || ''), body.work === true); } catch (e) { return json({ error: e.message }, 404); }
+      return json(await pcStatus(store));
+    }
+    if (path === '/api/pc/rules' && req.method === 'DELETE') {
+      await removeRule(store, url.searchParams.get('id') || '', url.searchParams.get('key') || '');
+      return json(await pcStatus(store));
+    }
     if (path === '/api/pc' && req.method === 'DELETE') {
       await removeDevice(store, url.searchParams.get('id') || null);
       return json({ ok: true });
@@ -1430,6 +1453,10 @@ export async function handle(req, store) {
         if (path === '/api/bridge/ask' && req.method === 'POST') {
           const job = await askBridge(store, String(body.text || ''), { fresh: !!body.fresh });
           return json({ job: { id: job.id, q: job.q, status: job.status } });
+        }
+        if (path === '/api/bridge/approve' && req.method === 'POST') {
+          await decideApproval(store, String(body.id || ''), { allow: body.allow === true, remember: body.remember === true, via: 'ekran' });
+          return json(await bridgeStatus(store));
         }
         if (path === '/api/bridge/cancel' && req.method === 'POST') return json({ ok: await cancelBridge(store, (a) => queuePc(store, a)) });
         if (path === '/api/bridge/new' && req.method === 'POST') { await newTopic(store); return json(await bridgeStatus(store)); }

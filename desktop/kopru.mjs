@@ -13,13 +13,81 @@
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import http from 'node:http';
+import { randomBytes } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
+import { classify, rememberedAllows } from './izin.mjs';
 
 export const BRIDGE_TIMEOUT_MS = 180_000;
 export const MAX_PROMPT = 20_000;
 const SAFE_TOOLS = ['Read', 'Grep', 'Glob'];
 const BLOCKED_TOOLS = ['Bash', 'Edit', 'Write', 'MultiEdit', 'NotebookEdit', 'WebFetch', 'Task', 'mcp__*'];
 /** Cocuk surece aktarilmayan degiskenler: bunlar varsa claude abonelik yerine API ile ucretlendirir. */
-const STRIP_ENV = /^(ANTHROPIC_API_KEY|ANTHROPIC_AUTH_TOKEN|ANTHROPIC_BASE_URL|CLAUDE_CODE_USE_BEDROCK|CLAUDE_CODE_USE_VERTEX|CLAUDE_CODE_USE_FOUNDRY)$/i;
+const STRIP_ENV = /^(ANTHROPIC_API_KEY|ANTHROPIC_AUTH_TOKEN|ANTHROPIC_BASE_URL|CLAUDE_CODE_USE_BEDROCK|CLAUDE_CODE_USE_VERTEX|CLAUDE_CODE_USE_FOUNDRY|NERV_.*)$/i;
+export const WORK_TIMEOUT_MS = 20 * 60_000;
+const WORK_TOOLS = ['Read', 'Grep', 'Glob', 'Edit', 'Write', 'Bash', 'WebSearch', 'WebFetch', 'TodoWrite'];
+export const IZIN_TOOL = 'mcp__nervizin__onay';
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+
+/**
+ * Is modu argumanlari: yazma ve komut araclari acik, ama onay gerektiren her cagri
+ * --permission-prompt-tool ile Nerv izin kapisina gider (izin-mcp.mjs -> yardimci -> kurallar / Adil).
+ * Onceden izin verilen arac yok (--allowedTools bos); --dangerously-skip-permissions YOK.
+ */
+export function claudeWorkArgs({ prompt, resume = null, memory = '', workDirs = [], mcpConfig, maxTurns = 40 } = {}) {
+  const q = String(prompt || '').trim().slice(0, MAX_PROMPT);
+  if (!q) throw new Error('Soru boş.');
+  if (!mcpConfig) throw new Error('İzin kapısı ayarı eksik.');
+  const args = [
+    '-p', q,
+    '--output-format', 'stream-json', '--verbose', '--include-partial-messages',
+    '--tools', WORK_TOOLS.join(','),
+    '--disallowedTools', 'Task,NotebookEdit',
+    '--permission-mode', 'default',
+    '--permission-prompt-tool', IZIN_TOOL,
+    '--mcp-config', JSON.stringify(mcpConfig),
+    '--strict-mcp-config',
+    '--setting-sources', 'user',
+    '--max-turns', String(maxTurns),
+  ];
+  for (const d of workDirs.slice(1)) args.push('--add-dir', d);
+  if (resume) {
+    if (!/^[A-Za-z0-9][\w-]{7,79}$/.test(resume)) throw new Error('Oturum kimliği bozuk.');
+    args.push('--resume', resume);
+  }
+  const sys = ['Bu istek Adil\'in sesli asistanı Nerv üzerinden geliyor. Türkçe cevap ver.',
+    'İlk cümlen sesli okunacak: tek başına anlamlı, kısa bir özet olsun. Ayrıntıyı sonra yaz.',
+    'İş modundasın: çalışma klasörlerinde dosya oluşturup düzenleyebilirsin. Komut çalıştırma, klasör dışına yazma, silme, üzerine yazma, gönderme ve yayınlama Adil\'in onayına gider; reddedilirse başka yoldan aynı işi yapmaya çalışma, Adil\'e söyle.',
+    memory ? `\nNerv hafıza özeti (Adil hakkında):\n${String(memory).slice(0, 8000)}` : ''].join('\n');
+  if (!resume) args.push('--append-system-prompt', sys);
+  return args;
+}
+
+/** Kullanicinin kendi Claude ayarlarinda izin kapisini atlatacak kural var mi? (varsa is modu calismaz) */
+export function userSettingsProblem(home = process.env.USERPROFILE || process.env.HOME || '', read = (p) => fs.readFileSync(p, 'utf8')) {
+  let s;
+  try { s = JSON.parse(read(path.join(home, '.claude', 'settings.json'))); } catch { return null; }
+  const allow = s?.permissions?.allow || [];
+  const risky = allow.filter((r) => !/^(Read|Grep|Glob|WebSearch|TodoWrite)(\(|$)/.test(String(r)));
+  if (risky.length) return `Claude ayarlarında önceden izinli kurallar var (${risky.slice(0, 3).join(', ')}). Bunlar Nerv onayını atlatır; ~/.claude/settings.json içindeki "permissions.allow" listesinden çıkar.`;
+  if (s?.permissions?.defaultMode && s.permissions.defaultMode !== 'default') return `Claude ayarlarında varsayılan izin modu "${s.permissions.defaultMode}". İş modu için kaldır.`;
+  if (s?.hooks && Object.keys(s.hooks).length) return 'Claude ayarlarında kancalar (hooks) var; iş modu bunlarla çalışmaz.';
+  return null;
+}
+
+/** Is modu klasorleri: var olmali, kok / kullanici klasorunun tamami / AppData / yardimci klasoru olamaz. */
+export function checkWorkDirs(dirs = [], { home = process.env.USERPROFILE || '', helperDir = '', exists = fs.existsSync } = {}) {
+  if (!dirs.length) throw new Error('İş modu için çalışma klasörü seçilmemiş.');
+  return dirs.map((d) => {
+    const p = path.resolve(d);
+    const low = p.toLowerCase();
+    if (p === path.parse(p).root || (home && low === path.resolve(home).toLowerCase())) throw new Error(`Çalışma klasörü çok geniş: ${p}`);
+    if (/\\appdata(\\|$)/i.test(p) || /\\windows(\\|$)/i.test(p) || /\\program files/i.test(p)) throw new Error(`Bu klasör çalışma klasörü olamaz: ${p}`);
+    if (helperDir && (low.startsWith(path.resolve(helperDir).toLowerCase()) || path.resolve(helperDir).toLowerCase().startsWith(low))) throw new Error('Yardımcının kendi klasörü çalışma klasörü olamaz.');
+    if (!exists(p)) throw new Error(`Klasör yok: ${p}`);
+    return p;
+  });
+}
 
 /** claude -p arguman dizisi (saf; testlerde kullanilir). */
 export function claudeArgs({ prompt, resume = null, memory = '', web = false, maxTurns = 15 } = {}) {
@@ -81,11 +149,18 @@ export function findClaude(cfg = {}, { env = process.env, exists = fs.existsSync
 export function streamParser() {
   let buf = '';
   let partial = false;
-  const out = { session: null, text: '', result: null, error: null, cost: null, denials: 0 };
+  const out = { session: null, text: '', result: null, error: null, cost: null, denials: 0, audit: [] };
   function line(l) {
     let e;
     try { e = JSON.parse(l); } catch { return ''; }
     if (e.session_id) out.session = e.session_id;
+    // Arac cagrilari ve sonuclari gunluge (is modunda her cagri kayda gecer)
+    if (e.type === 'assistant' || e.type === 'user') {
+      for (const b of e.message?.content || []) {
+        if (b?.type === 'tool_use') out.audit.push({ olay: 'arac', tool: String(b.name).slice(0, 60), detail: JSON.stringify(b.input || {}).slice(0, 300) });
+        if (b?.type === 'tool_result') out.audit.push({ olay: 'sonuc', ok: !b.is_error, detail: (typeof b.content === 'string' ? b.content : JSON.stringify(b.content || '')).slice(0, 200) });
+      }
+    }
     if (e.type === 'stream_event') {
       const ev = e.event || {};
       if (ev.type === 'content_block_delta' && ev.delta?.type === 'text_delta' && !e.parent_tool_use_id) {
@@ -124,14 +199,16 @@ export function streamParser() {
       return add;
     },
     end() { const l = buf.trim(); buf = ''; return l ? line(l) : ''; },
+    takeAudit() { return out.audit.splice(0); },
   };
 }
 
 /**
  * Tek bir kopru istegini calistirir. Ayni anda yalnizca bir tane.
  * send(parca) her ~400 ms'de ve bitiste cagrilir; {cancel:true} donerse surec oldurulur.
+ * approvals: { request(body), status(id) } — is modunda Adil'in onayini Nerv uzerinden ister (yalnizca okur, karar veremez).
  */
-export function createBridge({ cfg, log, spawnFn = spawn, now = Date.now, timeoutMs = BRIDGE_TIMEOUT_MS }) {
+export function createBridge({ cfg, log, spawnFn = spawn, now = Date.now, timeoutMs = BRIDGE_TIMEOUT_MS, approvals = null, helperDir = '', approvalPollMs = 1000, approvalMaxMs = 5 * 60_000, settingsCheck = userSettingsProblem, dirCheck = checkWorkDirs }) {
   let current = null;
   function kill(child) {
     if (!child || child.exitCode !== null) return;
@@ -139,6 +216,58 @@ export function createBridge({ cfg, log, spawnFn = spawn, now = Date.now, timeou
       spawn('taskkill.exe', ['/pid', String(child.pid), '/t', '/f'], { windowsHide: true, stdio: 'ignore' }).on('error', () => child.kill());
     } else child.kill();
   }
+
+  /** Is modu izin kapisi: 127.0.0.1'de, bu calismaya ozel belirtecle. */
+  function startGate(job, ctx, rules, audit) {
+    const token = randomBytes(24).toString('hex');
+    const decideOne = async (tool, input) => {
+      const c = classify(tool, input, ctx);
+      const base = { tool, kademe: c.tier, neden: c.reason, detail: c.detail.slice(0, 300) };
+      if (c.tier === 'yasak') { audit({ ...base, karar: 'ret', via: 'kural' }); return { allow: false, message: `Yasak: ${c.reason}. Bu işlem Nerv üzerinden yapılamaz.` }; }
+      if (c.tier === 'oto') {
+        if (tool === 'Write' && !(ctx.exists || fs.existsSync)(c.detail)) ctx.created.add(path.resolve(c.detail).replace(/[\\/]+$/, '').toLowerCase());
+        audit({ ...base, karar: 'izin', via: 'otomatik' });
+        return { allow: true };
+      }
+      if (rememberedAllows(c, rules)) { audit({ ...base, karar: 'izin', via: `hatırlanan kural ${c.key}` }); return { allow: true }; }
+      if (!approvals) { audit({ ...base, karar: 'ret', via: 'onay yolu yok' }); return { allow: false, message: 'Onay alınamadı.' }; }
+      // Adil'e sor: istek Nerv'e gider, karar yalnizca Nerv sayfasindan (ya da dogrulanmis sesten) gelir
+      const reqId = randomBytes(6).toString('hex');
+      const r = await approvals.request({ job: job.id, id: reqId, tier: c.tier, tool, reason: c.reason, summary: c.summary, detail: c.detail, key: c.key || null }).catch(() => null);
+      if (!r?.ok) { audit({ ...base, karar: 'ret', via: 'Nerv\'e ulaşılamadı' }); return { allow: false, message: 'Nerv\'e ulaşılamadı; onaysız işlem yapılmaz.' }; }
+      log({ olay: 'onay-istendi', id: job.id, istek: reqId, kademe: c.tier, tool, detay: c.detail.slice(0, 300) });
+      const t0 = now();
+      for (;;) {
+        if (job.cancelled) { audit({ ...base, karar: 'ret', via: 'durduruldu' }); return { allow: false, message: 'İş durduruldu.' }; }
+        if (now() - t0 > approvalMaxMs) { audit({ ...base, karar: 'ret', via: 'zaman aşımı' }); return { allow: false, message: 'Adil zamanında onay vermedi; işlem yapılmadı.' }; }
+        await new Promise((res) => setTimeout(res, approvalPollMs));
+        const s = await approvals.status(reqId).catch(() => null);
+        if (!s || s.status === 'pending') continue;
+        const ok = s.status === 'allow';
+        if (ok && s.remember && c.tier === 'sor' && c.key && !rules.includes(c.key)) rules.push(c.key);
+        audit({ ...base, karar: ok ? 'izin' : 'ret', via: s.via || 'Adil' });
+        log({ olay: 'onay-sonucu', id: job.id, istek: reqId, karar: s.status, via: s.via });
+        return ok ? { allow: true } : { allow: false, message: s.status === 'expired' ? 'Onay süresi doldu.' : 'Adil izin vermedi.' };
+      }
+    };
+    const server = http.createServer((req, res) => {
+      if (req.method !== 'POST' || req.url !== '/izin' || req.headers['x-izin'] !== token) { res.writeHead(403); return res.end(); }
+      let body = '';
+      req.setEncoding('utf8');
+      req.on('data', (d) => { body += d; if (body.length > 200_000) req.destroy(); });
+      req.on('end', async () => {
+        let q = {};
+        try { q = JSON.parse(body); } catch { /* bos */ }
+        // Ayni anda tek karar: istekler sirayla sorulur
+        job.gateChain = (job.gateChain || Promise.resolve()).then(() => decideOne(String(q.tool || ''), q.input || {}));
+        const d = await job.gateChain.catch(() => ({ allow: false, message: 'İzin kapısı hatası.' }));
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify(d));
+      });
+    });
+    return new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve({ server, port: server.address().port, token })));
+  }
+
   return {
     busy: () => !!current,
     cancel(id) {
@@ -148,11 +277,12 @@ export function createBridge({ cfg, log, spawnFn = spawn, now = Date.now, timeou
     async run(action, send) {
       const id = String(action.id || '');
       if (current) { await send({ id, done: true, ok: false, error: 'Claude hâlâ önceki soruyu cevaplıyor.' }); return; }
-      const dir = cfg.bridgeDir;
       const t0 = now();
       const job = { id, cancelled: false, child: null };
       current = job;
       const parser = streamParser();
+      const auditBuf = [];
+      const audit = (e) => { const x = { t: new Date(now()).toISOString(), ...e }; auditBuf.push(x); log({ olay: 'izin', id, ...e }); };
       let pending = '';
       let seq = 0;
       let stderr = '';
@@ -160,31 +290,52 @@ export function createBridge({ cfg, log, spawnFn = spawn, now = Date.now, timeou
       let flushTimer = null;
       let chain = Promise.resolve();
       let lastSent = 0;
+      let gate = null;
       // Parcalar sirayla gider (biri bitmeden digeri yola cikmaz); bos parca yalnizca 2 sn'de bir (yasiyorum sinyali)
       const flush = (final = null) => {
         chain = chain.then(async () => {
-          if (!final && !pending && now() - lastSent < 2000) return;
+          const events = [...auditBuf.splice(0), ...parser.takeAudit()];
+          if (!final && !pending && !events.length && now() - lastSent < 2000) return;
           const text = pending;
           pending = '';
           lastSent = now();
-          const r = await send({ id, seq: seq++, text, session: parser.out.session, ...(final || {}) }).catch(() => null);
+          const r = await send({ id, seq: seq++, text, session: parser.out.session, ...(events.length ? { audit: events } : {}), ...(final || {}) }).catch(() => null);
           if (r?.cancel && !final) { job.cancelled = true; kill(job.child); }
         });
         return chain;
       };
       try {
-        if (!dir || !fs.existsSync(dir)) throw new Error('Köprü klasörü ayarlı değil ya da yok. kur.bat ile seç.');
+        const work = action.mode === 'is';
+        let args;
+        let cwd;
+        let limit = timeoutMs;
+        if (work) {
+          // Is modu iki anahtar ister: Nerv Ayarlar'da (sunucu) ve bu makinede (config.json, yerel onay)
+          if (cfg.workMode !== true) throw new Error('İş modu bu makinede yerelde açılmamış (node nerv-pc.mjs is-modu ac). Salt okunur çalışmak için Nerv Ayarlar\'dan iş modunu kapat.');
+          const dirs = dirCheck(cfg.workDirs || [], { helperDir });
+          const problem = settingsCheck();
+          if (problem) throw new Error(problem);
+          gate = await startGate(job, { workDirs: dirs, helperDir, created: new Set() }, [...(action.rules || [])].filter((k) => /^(Bash|Read|Edit|Write|WebFetch)\(/.test(k)), audit);
+          const mcpConfig = { mcpServers: { nervizin: { command: process.execPath, args: [path.join(HERE, 'izin-mcp.mjs')], env: { NERV_IZIN_PORT: String(gate.port), NERV_IZIN_TOKEN: gate.token } } } };
+          args = [...claudeWorkArgs({ prompt: action.prompt, resume: action.resume, memory: action.memory, workDirs: dirs, mcpConfig })];
+          cwd = dirs[0];
+          limit = cfg.workTimeoutMin ? cfg.workTimeoutMin * 60_000 : WORK_TIMEOUT_MS;
+        } else {
+          cwd = cfg.bridgeDir;
+          if (!cwd || !fs.existsSync(cwd)) throw new Error('Köprü klasörü ayarlı değil ya da yok. kur.bat ile seç.');
+          args = [...claudeArgs({ prompt: action.prompt, resume: action.resume, memory: action.memory, web: !!cfg.bridgeWeb })];
+        }
         const exe = findClaude(cfg);
-        const args = [...exe.pre, ...claudeArgs({ prompt: action.prompt, resume: action.resume, memory: action.memory, web: !!cfg.bridgeWeb })];
-        log({ olay: 'kopru-basladi', id, yeni: !action.resume, soru: String(action.prompt || '').slice(0, 300) });
-        const child = spawnFn(exe.cmd, args, { cwd: dir, env: childEnv(), windowsHide: true, shell: false, stdio: ['ignore', 'pipe', 'pipe'] });
+        args = [...exe.pre, ...args];
+        log({ olay: 'kopru-basladi', id, mod: work ? 'iş' : 'salt okunur', yeni: !action.resume, soru: String(action.prompt || '').slice(0, 300) });
+        const child = spawnFn(exe.cmd, args, { cwd, env: childEnv(), windowsHide: true, shell: false, stdio: ['ignore', 'pipe', 'pipe'] });
         job.child = child;
         child.stdout.setEncoding('utf8');
         child.stderr.setEncoding('utf8');
         child.stdout.on('data', (d) => { pending += parser.push(d); });
         child.stderr.on('data', (d) => { stderr = (stderr + d).slice(-2000); });
         flushTimer = setInterval(() => { flush(); }, 400);
-        timer = setTimeout(() => { job.timedOut = true; kill(child); }, timeoutMs);
+        timer = setTimeout(() => { job.timedOut = true; kill(child); }, limit);
         const code = await new Promise((resolve, reject) => {
           child.on('error', reject);
           child.on('close', resolve);
@@ -194,7 +345,7 @@ export function createBridge({ cfg, log, spawnFn = spawn, now = Date.now, timeou
         const o = parser.out;
         let error = null;
         if (job.cancelled) error = 'durduruldu';
-        else if (job.timedOut) error = `zaman aşımı (${Math.round(timeoutMs / 1000)} sn)`;
+        else if (job.timedOut) error = `zaman aşımı (${Math.round(limit / 1000)} sn)`;
         else if (o.error) error = o.error;
         else if (code !== 0 && !o.text) error = (stderr.trim().split('\n').pop() || `çıkış kodu ${code}`).slice(0, 300);
         await flush({ done: true, ok: !error, error, cost: o.cost, denials: o.denials });
@@ -206,6 +357,7 @@ export function createBridge({ cfg, log, spawnFn = spawn, now = Date.now, timeou
       } finally {
         clearTimeout(timer);
         clearInterval(flushTimer);
+        gate?.server.close();
         current = null;
       }
     },

@@ -2,7 +2,7 @@
 // yardimcinin claude -p ciktisini parca parca toplar, sayfa da bunu kisa araliklarla okur.
 // Kopru cagrilari Adil'in Claude aboneligiyle calisir; Nerv'in aylik API butcesinden dusmez.
 import { randomBytes } from 'node:crypto';
-import { activeDevice, isOnline } from './devices.mjs';
+import { activeDevice, isOnline, getRules, addRule } from './devices.mjs';
 
 const QUEUE_WAIT_MS = 45_000; // yardimci soruyu bu surede almadiysa is duser
 const SILENT_MS = 60_000; // calisirken bu kadar parca gelmezse is duser
@@ -57,6 +57,10 @@ export async function bridgeStatus(store) {
     session: !!session,
     job: job ? { id: job.id, q: job.q, text: job.text, status: job.status, error: job.error, at: job.at } : null,
     history: [...(hist || [])].reverse(),
+    work: !!pc?.workMode,
+    workLocal: !!pc?.bridge?.work,
+    approvals: await pendingApprovals(store),
+    audit: ((await store.get('bridge:audit')) || []).slice(-40).reverse(),
   };
 }
 
@@ -81,9 +85,11 @@ export async function startBridge(store, queue, { prompt, fresh = false, memory 
   if (fresh) await store.set('bridge:session', null);
   const resume = fresh ? null : await store.get('bridge:session');
   const id = randomBytes(6).toString('hex');
-  const job = { id, dev: pc.id, q, text: '', status: 'queued', at: Date.now(), lastAt: 0, seq: -1, error: null, cancel: false };
+  const job = { id, dev: pc.id, work: !!pc.workMode, q, text: '', status: 'queued', at: Date.now(), lastAt: 0, seq: -1, error: null, cancel: false };
   await store.set('bridge:job', job);
-  const action = { do: 'claude_sor', job: id, prompt: q, ...(resume ? { resume } : {}), ...(!resume && memory ? { memory: String(memory).slice(0, 8000) } : {}) };
+  // Is modu: makine Ayarlar'da acikken; hatirlanan (yalnizca "sor" kademesi) kurallar da gider
+  const work = pc.workMode ? { mode: 'is', rules: await getRules(store, pc.id) } : {};
+  const action = { do: 'claude_sor', job: id, prompt: q, ...work, ...(resume ? { resume } : {}), ...(!resume && memory ? { memory: String(memory).slice(0, 8000) } : {}) };
   if (!(await queue([action]))) throw new BridgeError('Bilgisayar yardımcısı eşleşmemiş.');
   return job;
 }
@@ -98,6 +104,7 @@ export async function bridgePart(store, body = {}, devId = null) {
   if (Number.isFinite(seq) && seq <= job.seq) return { cancel: job.cancel }; // tekrar gelen parca
   const next = { ...job, status: 'running', lastAt: Date.now(), seq: Number.isFinite(seq) ? seq : job.seq + 1 };
   next.text = (job.text + String(body.text || '')).slice(0, MAX_TEXT);
+  if (Array.isArray(body.audit) && body.audit.length) await addAudit(store, body.audit.slice(0, 50).map((e) => cleanAudit(e, job.id)));
   if (typeof body.session === 'string' && /^[A-Za-z0-9][\w-]{7,79}$/.test(body.session)) await store.set('bridge:session', body.session);
   if (body.done) {
     await finish(store, next, { ok: !!body.ok, error: body.ok ? null : String(body.error || 'Claude cevap veremedi.').slice(0, 300), cost: typeof body.cost === 'number' ? body.cost : null, denials: Number(body.denials) || 0 });
@@ -116,11 +123,13 @@ export async function bridgeRead(store, id, from = 0) {
     return { status: h.status, text: h.a.slice(from), len: h.a.length, error: h.error };
   }
   const f = Math.max(0, Math.min(Number(from) || 0, job.text.length));
-  return { status: job.status, text: job.text.slice(f), len: job.text.length, error: job.error };
+  return { status: job.status, text: job.text.slice(f), len: job.text.length, error: job.error, approvals: (await pendingApprovals(store)).filter((a) => a.job === job.id) };
 }
 
 export async function cancelBridge(store, queue) {
   const job = await currentJob(store);
+  // "dur": bekleyen onaylar da reddedilir
+  for (const a of await pendingApprovals(store)) await closeApproval(store, a.id, 'deny', 'durduruldu');
   if (!job || (job.status !== 'running' && job.status !== 'queued')) return false;
   await store.set('bridge:job', { ...job, cancel: true });
   await queue([{ do: 'claude_dur', job: job.id }]);
@@ -137,7 +146,7 @@ export async function newTopic(store) {
 /** Yardimcinin acilista bildirdigi kopru bilgisi (klasor adi, hazir mi). */
 export function helloInfo(body = {}) {
   const b = body.bridge || {};
-  return { ready: !!b.ready, dir: b.dir ? String(b.dir).slice(0, 80) : null };
+  return { ready: !!b.ready, dir: b.dir ? String(b.dir).slice(0, 80) : null, work: b.work === true, workDirs: Array.isArray(b.workDirs) ? b.workDirs.slice(0, 5).map((d) => String(d).slice(0, 80)) : [] };
 }
 
 // ---- Sesli komutlar ----------------------------------------------------------
@@ -182,4 +191,125 @@ export function bridgeIntent(text, { mode = false, running = false } = {}) {
   }
   if (mode) return { op: 'ask', prompt: t };
   return null;
+}
+
+// ---- Is modu onaylari ----------------------------------------------------------
+// Yardimci kuralla siniflandirir ve gerekiyorsa onay ister; KARAR yalnizca Nerv sayfasindan
+// (ekran dugmesi, ya da sesle: "sor" icin evet; "hepsor" icin yalnizca kayitli ses profiliyle eslesen ses) gelir.
+// Cihaz anahtari onay veremez, model ciktisi onay sayilmaz, onay tek istek icin tek seferliktir.
+
+export const APPROVAL_MS = 5 * 60_000;
+
+const cleanAudit = (e, job) => ({
+  t: typeof e.t === 'string' ? e.t.slice(0, 30) : new Date().toISOString(),
+  job,
+  olay: String(e.olay || 'izin').slice(0, 20),
+  tool: e.tool ? String(e.tool).slice(0, 60) : undefined,
+  kademe: e.kademe ? String(e.kademe).slice(0, 10) : undefined,
+  karar: e.karar ? String(e.karar).slice(0, 10) : undefined,
+  via: e.via ? String(e.via).slice(0, 80) : undefined,
+  ok: typeof e.ok === 'boolean' ? e.ok : undefined,
+  detail: String(e.detail || '').slice(0, 300),
+});
+
+async function addAudit(store, entries) {
+  await store.set('bridge:audit', [...((await store.get('bridge:audit')) || []), ...entries].slice(-300));
+}
+
+async function allApprovals(store) {
+  const now = Date.now();
+  const list = (await store.get('bridge:approvals')) || [];
+  let changed = false;
+  for (const a of list) {
+    if (a.status === 'pending' && now - a.at > APPROVAL_MS) { a.status = 'expired'; a.via = 'zaman aşımı'; changed = true; }
+  }
+  if (changed) await store.set('bridge:approvals', list);
+  return list;
+}
+
+export async function pendingApprovals(store) {
+  return (await allApprovals(store)).filter((a) => a.status === 'pending').map(({ id, job, tier, tool, reason, summary, detail, key, at }) => ({ id, job, tier, tool, reason, summary, detail, rememberable: tier === 'sor' && !!key, at }));
+}
+
+/** Yardimcinin onay istegi (cihaz anahtariyla). */
+export async function createApproval(store, dev, body = {}) {
+  const job = await store.get('bridge:job');
+  if (!job || job.id !== body.job || job.dev !== dev.id || (job.status !== 'running' && job.status !== 'queued')) return { ok: false, error: 'İş bulunamadı.' };
+  if (!dev.workMode) return { ok: false, error: 'Bu makinede iş modu kapalı.' };
+  const tier = body.tier === 'sor' ? 'sor' : 'hepsor'; // bilinmeyen kademe en sikisi sayilir
+  const id = String(body.id || '').replace(/[^\w-]/g, '').slice(0, 20);
+  if (!id) return { ok: false, error: 'İstek kimliği yok.' };
+  const a = {
+    id, job: job.id, dev: dev.id, tier,
+    tool: String(body.tool || '').slice(0, 60),
+    reason: String(body.reason || '').slice(0, 120),
+    summary: String(body.summary || '').slice(0, 120),
+    detail: String(body.detail || '').slice(0, 2000),
+    key: tier === 'sor' && typeof body.key === 'string' ? body.key.slice(0, 220) : null,
+    at: Date.now(), status: 'pending', via: null, remember: false,
+  };
+  const list = (await allApprovals(store)).filter((x) => x.id !== id && Date.now() - x.at < 24 * 3600_000).slice(-50);
+  await store.set('bridge:approvals', [...list, a]);
+  await addAudit(store, [{ t: new Date().toISOString(), job: job.id, olay: 'onay-istendi', tool: a.tool, kademe: tier, detail: a.detail.slice(0, 300) }]);
+  return { ok: true };
+}
+
+/** Yardimci kararin sonucunu okur (karar veremez). */
+export async function approvalStatus(store, dev, id) {
+  const a = (await allApprovals(store)).find((x) => x.id === id && x.dev === dev.id);
+  if (!a) return { status: 'deny', via: 'bilinmeyen istek' };
+  return { status: a.status, via: a.via, remember: a.remember };
+}
+
+async function closeApproval(store, id, decision, via, remember = false) {
+  const list = await allApprovals(store);
+  const a = list.find((x) => x.id === id);
+  if (!a || a.status !== 'pending') return null;
+  a.status = decision === 'allow' ? 'allow' : 'deny';
+  a.via = via;
+  a.remember = remember;
+  a.decidedAt = Date.now();
+  await store.set('bridge:approvals', list);
+  await addAudit(store, [{ t: new Date().toISOString(), job: a.job, olay: 'onay', tool: a.tool, kademe: a.tier, karar: a.status === 'allow' ? 'izin' : 'ret', via: `${via}${remember ? ' (hatırlanacak)' : ''}`, detail: a.detail.slice(0, 300) }]);
+  return a;
+}
+
+/**
+ * Adil'in karari. via: 'ekran' | 'ses' | 'yazi'. speakerOk: ses kayitli profille eslesti mi (sayfa olcer).
+ * "hepsor" yalnizca ekran dugmesiyle ya da profili eslesen sesle onaylanir; "hatirla" yalnizca "sor" icin.
+ */
+export async function decideApproval(store, id, { allow, remember = false, via = 'ekran', speakerOk = false } = {}) {
+  const a = (await allApprovals(store)).find((x) => x.id === id);
+  if (!a) throw new BridgeError('Böyle bir onay isteği yok.');
+  if (a.status !== 'pending') throw new BridgeError(a.status === 'expired' ? 'Onay süresi dolmuş.' : 'Bu istek zaten karara bağlandı.');
+  if (!allow) return closeApproval(store, id, 'deny', via);
+  if (remember && !(a.tier === 'sor' && a.key)) throw new BridgeError('Bu işlem hatırlanamaz; her seferinde sorulur.');
+  if (a.tier === 'hepsor' && via === 'yazi') throw new BridgeError('Bu işlem yalnızca ekrandaki onay düğmesiyle ya da doğrulanmış sesinle onaylanır.');
+  if (a.tier === 'hepsor' && via === 'ses' && !speakerOk) throw new BridgeError('Sesin doğrulanamadı. Bu işlem için ekrandaki onay düğmesine bas.');
+  if (!['ekran', 'ses', 'yazi'].includes(via)) throw new BridgeError('Onay yolu bilinmiyor.');
+  const done = await closeApproval(store, id, 'allow', via === 'ses' && a.tier === 'hepsor' ? 'ses (profil doğrulandı)' : via, !!remember);
+  if (remember) await addRule(store, a.dev, a.key);
+  return done;
+}
+
+const YES_RE = /^\s*(?:n[eö]r[vf]\W*)?(evet|onayla|onaylıyorum|onay|izin\s+ver|yap|tamam|olur)\b/iu;
+const NO_RE2 = /^\s*(?:n[eö]r[vf]\W*)?(hay[ıi]r|reddet|yapma|izin\s+verme|iptal|vazge[çc])\b/iu;
+const ALWAYS_RE = /\b(hep\s+yap|her\s+zaman|hatırla|bundan\s+sonra\s+sorma)\b/iu;
+
+/** Bekleyen onaya sesli/yazili cevap. Cevap degilse null. */
+export async function answerApproval(store, text, { via = 'ses', speakerOk = false } = {}) {
+  const list = await pendingApprovals(store);
+  if (!list.length) return null;
+  const t = String(text || '').trim();
+  if (t.split(/\s+/).length > 8) return null;
+  const a = list[0];
+  if (NO_RE2.test(t)) { await decideApproval(store, a.id, { allow: false, via }); return 'Reddettim, yapılmayacak.'; }
+  if (!YES_RE.test(t)) return null;
+  try {
+    await decideApproval(store, a.id, { allow: true, remember: ALWAYS_RE.test(t), via, speakerOk });
+    return ALWAYS_RE.test(t) ? 'Onayladım; bu makinede bunu bir daha sormayacağım.' : 'Onayladım.';
+  } catch (e) {
+    if (e instanceof BridgeError) return e.message;
+    throw e;
+  }
 }

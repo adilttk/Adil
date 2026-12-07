@@ -111,7 +111,7 @@ export async function deviceHello(store, dev, info) {
   await saveDevice(store, { ...dev, bridge: info, seenAt: Date.now() });
 }
 
-const publicDevice = (d, active = null) => ({ id: d.id, name: d.name, createdAt: d.createdAt, seenAt: d.seenAt || null, online: isOnline(d), bridge: d.bridge || null, active: active ? d.id === active : undefined });
+const publicDevice = (d, active = null) => ({ id: d.id, name: d.name, createdAt: d.createdAt, seenAt: d.seenAt || null, online: isOnline(d), bridge: d.bridge || null, workMode: !!d.workMode, active: active ? d.id === active : undefined });
 
 export async function pcStatus(store) {
   const [list, log, act] = await Promise.all([devices(store), store.get('pclog'), activeDevice(store)]);
@@ -120,7 +120,35 @@ export async function pcStatus(store) {
     createdAt: act?.createdAt || null,
     seenAt: act?.seenAt || null,
     active: act?.id || null,
-    devices: list.map((d) => publicDevice(d, act?.id)),
+    devices: await Promise.all(list.map(async (d) => ({ ...publicDevice(d, act?.id), rules: await getRules(store, d.id) }))),
     log: (log || []).slice(-10),
   };
+}
+
+// ---- Is modu ve hatirlanan izinler ------------------------------------------------
+// Is modu makine basinadir; Ayarlar'da sifre yeniden girilerek acilir. Yardimci tarafinda da ayrica acilmalidir.
+
+export async function setWorkMode(store, id, on) {
+  const list = await devices(store);
+  const dev = list.find((d) => d.id === id);
+  if (!dev) throw new Error('Böyle bir makine yok.');
+  await store.set('pcs', list.map((d) => (d.id === id ? { ...d, workMode: !!on } : d)));
+  if (!on) await store.set(`pcrules:${id}`, []);
+}
+
+const RULE_RE = /^(Bash|Read|Edit|Write|WebFetch)\([^()\n]{1,200}\)$/;
+
+export async function getRules(store, id) {
+  return ((await store.get(`pcrules:${id}`)) || []).filter((k) => RULE_RE.test(k));
+}
+
+export async function addRule(store, id, key) {
+  if (!RULE_RE.test(String(key || ''))) return false;
+  const rules = await getRules(store, id);
+  if (!rules.includes(key)) await store.set(`pcrules:${id}`, [...rules, key].slice(-100));
+  return true;
+}
+
+export async function removeRule(store, id, key) {
+  await store.set(`pcrules:${id}`, (await getRules(store, id)).filter((k) => k !== key));
 }
