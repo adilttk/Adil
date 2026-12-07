@@ -9,6 +9,11 @@ ekrana/yarıya taşıma, ses aç/kıs/sessiz, medya tuşları, ekranı kilitleme
 
 Bu sürümde kapalı: dosya silme/taşıma, komut çalıştırma, yazı yazma, ödeme ve şifre işleri.
 
+Claude köprüsü (`kopru.mjs`, isteğe bağlı): "Nerv, Claude'a sor" denince soruyu bu bilgisayardaki Claude Code'a
+(`claude -p`) salt okunur ve yalnızca seçilen tek klasörde sorar, cevabı parça parça Nerv'e yollar. Ayrıntı: ../KOPRU-KURULUM.md.
+
+Birden çok makine (ev bilgisayarı, bulut sunucu) eşleşebilir; her birinin anahtarı ayrıdır, komutlar Ayarlar'da "etkin" seçilene gider.
+
 Kurulum: Node.js LTS kurulu olmalı. Nerv > Ayarlar > Bilgisayar yardımcısı > "Cihaz anahtarı oluştur",
 sonra `kur.bat` dosyasına çift tıkla ve anahtarı yapıştır. Nerv şifresi bilgisayarda saklanmaz;
 sunucuda da anahtarın yalnızca özeti tutulur.
