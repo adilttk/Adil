@@ -18,7 +18,7 @@ const BACKOFF_MS = 10 * 60 * 1000; // dogal ses hata verirse bu sure cihaz sesi 
 
 /** Cihazdaki Turkce seslerden en dogalini secer (Edge "Natural", iOS "Gelismis/Premium"). */
 export function rankVoices(voices) {
-  const score = (v) => (/natural/i.test(v.name) ? 50 : 0) + (/premium/i.test(v.name) ? 40 : 0) + (/enhanced|geli[sş]mi[sş]|geli[sş]tirilmi[sş]/i.test(v.name) ? 30 : 0) + (/online/i.test(v.name) ? 10 : 0) + (v.localService === false ? 3 : 0);
+  const score = (v) => (/natural/i.test(v.name) ? 50 : 0) + (/premium/i.test(v.name) ? 40 : 0) + (/enhanced|geli[sş]mi[sş]|geli[sş]tirilmi[sş]/i.test(v.name) ? 30 : 0) + (/online/i.test(v.name) ? 10 : 0) + (/^google/i.test(v.name) ? 20 : 0) + (v.localService === false ? 3 : 0);
   return voices
     .filter((v) => v.lang && v.lang.toLowerCase().replace('_', '-').startsWith('tr'))
     .sort((a, b) => score(b) - score(a));

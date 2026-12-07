@@ -69,7 +69,7 @@ export function claudeWorkArgs({ prompt, resume = null, memory = '', workDirs = 
     args.push('--resume', resume);
   }
   const sys = ['Bu istek Adil\'in sesli asistanı Nerv üzerinden geliyor. Türkçe cevap ver.',
-    'İlk cümlen sesli okunacak: tek başına anlamlı, kısa bir özet olsun. Ayrıntıyı sonra yaz.',
+    'Sesli asistan üzerinden konuşuyorsun: cevabın ilk bir iki cümlesi (en çok ~30 kelime) sesli okunur; orada yalnızca sonucu söyle. Araç çıktısı, dosya yolu, kod ve liste ilk cümlelerde olmasın. Ayrıntıyı yalnızca istenirse ya da gerçekten gerekiyorsa sonra yaz; "ayrıntı panelde" gibi bir şey söyleme.',
     'İş modundasın: çalışma klasörlerinde dosya oluşturup düzenleyebilirsin. Komut çalıştırma, klasör dışına yazma, silme, üzerine yazma, gönderme ve yayınlama Adil\'in onayına gider; reddedilirse başka yoldan aynı işi yapmaya çalışma, Adil\'e söyle.',
     memory ? `\nNerv hafıza özeti (Adil hakkında):\n${String(memory).slice(0, 8000)}` : ''].join('\n');
   if (!resume) args.push('--append-system-prompt', sys);
@@ -123,7 +123,7 @@ export function claudeArgs({ prompt, resume = null, memory = '', web = false, ma
     args.push('--resume', resume);
   }
   const sys = ['Bu soru Adil\'in sesli asistanı Nerv üzerinden geliyor. Türkçe cevap ver.',
-    'İlk cümlen sesli okunacak: tek başına anlamlı, kısa bir özet olsun. Ayrıntıyı sonra yaz.',
+    'Sesli asistan üzerinden konuşuyorsun: cevabın ilk bir iki cümlesi (en çok ~30 kelime) sesli okunur; orada yalnızca sonucu söyle. Araç çıktısı, dosya yolu, kod ve liste ilk cümlelerde olmasın. Ayrıntıyı yalnızca istenirse ya da gerçekten gerekiyorsa sonra yaz; "ayrıntı panelde" gibi bir şey söyleme.',
     'Yalnızca okuyabilirsin; dosya değiştirme ya da komut çalıştırma isteme.',
     memory ? `\nNerv hafıza özeti (Adil hakkında):\n${String(memory).slice(0, 8000)}` : ''].join('\n');
   if (!resume) args.push('--append-system-prompt', sys);
@@ -394,7 +394,7 @@ export function createBridge({ cfg, log, spawnFn = spawn, now = Date.now, timeou
         else if (job.timedOut) error = `zaman aşımı (${Math.round(limit / 1000)} sn)`;
         else if (o.error) error = o.error;
         else if (code !== 0 && !o.text) error = (stderr.trim().split('\n').pop() || `çıkış kodu ${code}`).slice(0, 300);
-        await flush({ done: true, ok: !error, error, cost: o.cost, denials: o.denials });
+        await flush({ done: true, ok: !error, error, cost: o.cost, denials: o.denials, ...(typeof o.result === "string" && o.result ? { result: o.result.slice(0, 8000) } : {}) });
         log({ olay: 'kopru-bitti', id, ok: !error, hata: error, sure: now() - t0, uzunluk: o.text.length, oturum: o.session, maliyetTahmini: o.cost, reddedilenArac: o.denials });
       } catch (e) {
         clearInterval(flushTimer);

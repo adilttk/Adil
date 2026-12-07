@@ -9,15 +9,27 @@ const SILENT_MS = 60_000; // calisirken bu kadar parca gelmezse is duser
 const MAX_TEXT = 60_000;
 const HISTORY = 15;
 
-const DEFAULTS = { mode: false, memory: true };
+// mode: null = otomatik (etkin makine is modunda ve bagliyken acik), true/false = Adil'in sectigi (sunucuda saklanir)
+const DEFAULTS = { mode: null, memory: true };
 
 export async function bridgeSettings(store) {
-  return { ...DEFAULTS, ...((await store.get('bridge:set')) || {}) };
+  const raw = { ...DEFAULTS, ...((await store.get('bridge:set')) || {}) };
+  if (typeof raw.mode !== 'boolean') raw.mode = null;
+  return raw;
+}
+
+/** Kopru modu su an acik mi: secildiyse secilen; secilmediyse etkin makine is modunda ve bagliysa acik. */
+export async function effectiveMode(store, set = null) {
+  const s = set || await bridgeSettings(store);
+  if (typeof s.mode === 'boolean') return s.mode;
+  const pc = await activeDevice(store);
+  return !!(pc?.workMode && online(pc));
 }
 
 export async function saveBridgeSettings(store, body = {}) {
   const cur = await bridgeSettings(store);
-  const next = { mode: typeof body.mode === 'boolean' ? body.mode : cur.mode, memory: typeof body.memory === 'boolean' ? body.memory : cur.memory };
+  const mode = typeof body.mode === 'boolean' ? body.mode : body.mode === 'auto' ? null : cur.mode;
+  const next = { mode, memory: typeof body.memory === 'boolean' ? body.memory : cur.memory };
   await store.set('bridge:set', next);
   return next;
 }
@@ -40,7 +52,7 @@ async function finish(store, job, { ok, error = null, cost = null, denials = 0 }
   await store.set('bridge:job', done);
   const hist = (await store.get('bridge:hist')) || [];
   await store.set('bridge:hist', [...hist.filter((h) => h.id !== job.id), { id: job.id, q: job.q, a: done.text.slice(0, 8000), at: job.at, status: done.status, error: done.error }].slice(-HISTORY));
-  if (ok && done.text) await store.set('bridge:last', { q: job.q.slice(0, 500), a: done.text.slice(0, 1500), at: Date.now() });
+  if (ok && done.text) await store.set('bridge:last', { q: job.q.slice(0, 500), a: (done.result || done.text).slice(0, 1500), at: Date.now() });
   return done;
 }
 
@@ -53,7 +65,7 @@ export async function bridgeStatus(store) {
     online: online(pc),
     ready: !!pc?.bridge?.ready,
     dir: pc?.bridge?.dir || null,
-    settings: set,
+    settings: { ...set, mode: await effectiveMode(store, set), auto: set.mode === null },
     session: !!session,
     job: job ? { id: job.id, q: job.q, text: job.text, status: job.status, error: job.error, at: job.at } : null,
     history: [...(hist || [])].reverse(),
@@ -114,6 +126,7 @@ export async function bridgePart(store, body = {}, devId = null) {
   }
   if (typeof body.session === 'string' && /^[A-Za-z0-9][\w-]{7,79}$/.test(body.session)) await store.set('bridge:session', body.session);
   if (body.done) {
+    if (typeof body.result === "string" && body.result) next.result = body.result.slice(0, MAX_TEXT);
     await finish(store, next, { ok: !!body.ok, error: body.ok ? null : String(body.error || 'Claude cevap veremedi.').slice(0, 300), cost: typeof body.cost === 'number' ? body.cost : null, denials: Number(body.denials) || 0 });
     return { cancel: false };
   }
@@ -130,7 +143,7 @@ export async function bridgeRead(store, id, from = 0) {
     return { status: h.status, text: h.a.slice(from), len: h.a.length, error: h.error };
   }
   const f = Math.max(0, Math.min(Number(from) || 0, job.text.length));
-  return { status: job.status, text: job.text.slice(f), len: job.text.length, error: job.error, approvals: (await pendingApprovals(store)).filter((a) => a.job === job.id) };
+  return { status: job.status, text: job.text.slice(f), len: job.text.length, error: job.error, ...(job.result ? { result: job.result } : {}), approvals: (await pendingApprovals(store)).filter((a) => a.job === job.id) };
 }
 
 export async function cancelBridge(store, queue) {
@@ -167,6 +180,8 @@ const NEW_RE = /(?:^|[^\p{L}])yeni\s+konu(?=$|[^\p{L}])/iu;
 const MODE_RE = /k[öo]pr[üu]\s+mod(?:u|unu)?\s+(a[çc]|kapat)/iu;
 const PANEL_RE = /(?:k[öo]pr[üu]|claude|klod|clode)\S*\s+(?:k[öo]pr[üu]s[üu]n?[üu]?\s+)?panel\S*\s+(?:a[çc]|g[öo]ster|getir)/iu;
 const STOP_RE = /^\s*(?:n[eö]r[vf]\W*)?(?:dur|durdur|sus|iptal|yeter|tamam\s+yeter)\W*$/iu;
+// Kopru modunda bile Nerv'de kalanlar: durdurma, hafiza, panel/ayar komutlari, "detay ver", Trendyol onaylari
+const LOCAL_RE = /(?:^|[^\p{L}])(?:hat[ıi]rla|unut|not\s+al|akl[ıi]nda\s+tut|haf[ıi]za|panel|ayarlar[ıi]?\s+(?:a[çc]|g[öo]ster)|sesi\s+(?:a[çc]|k[ıi]s|y[üu]kselt|azalt)|detay|devam[ıi]n[ıi]\s+oku|ayr[ıi]nt[ıi]|hepsini\s+oku|trendyol|[üu]r[üu]n[üu]?\s+g[öo]nder|uyand[ıi]rma)/iu;
 const MENTION_RE = new RegExp(String.raw`(?:^|[^\p{L}])${CL}`, 'iu');
 const WAKE_RE = /^\s*(?:hey\s+)?n[eö]r[vf]\w*\W*/iu;
 
@@ -198,7 +213,8 @@ export function bridgeIntent(text, { mode = false, running = false } = {}) {
     const rest = clean(t.replace(NEW_RE, '').replace(new RegExp(String.raw`${CL}${SUF}`, 'iu'), '').replace(/^(?:aç|başlat|başla|ile|için)\b/iu, ''));
     return { op: 'new', prompt: rest };
   }
-  if (mode) return { op: 'ask', prompt: t };
+  // Kopru modu: hitap edilen her soz Claude'a; yerel komutlar ve durdurma Nerv'de kalir
+  if (mode && !STOP_RE.test(t) && !LOCAL_RE.test(t)) return { op: 'ask', prompt: t, viaMode: true };
   return null;
 }
 

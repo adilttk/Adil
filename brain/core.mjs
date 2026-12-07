@@ -7,9 +7,10 @@ import Anthropic from '@anthropic-ai/sdk';
 import { DriveError, driveStatus, saveDrive, authUrl, finishAuth, disconnectDrive, syncDrive, changesSpeech, readSpeech } from './drive.mjs';
 import { TtsError, ttsStatus, saveTts, synthesize } from './tts.mjs';
 import { TyError, TY_ASK_RE, tyStatus, saveTy, removeTy, tyTest, tySnapshot, snapshotText, takeAnnouncements, searchCategories, searchBrands, categoryAttributes, cargoProviders, listDrafts, getDraft, newDraft, updateDraft, deleteDraft, draftFromText, draftSpeech, missingFields, validateDraft, prepareSend, submitDraft, readLog, checkBatches, saveImage, loadImage } from './trendyol.mjs';
-import { devices, deviceFromRequest, pairDevice, removeDevice, setActive, queuePc, takeQueue, deviceHello, pcStatus, setWorkMode, removeRule, setTrust } from './devices.mjs';
-import { BridgeError, bridgeSettings, saveBridgeSettings, bridgeStatus, startBridge, bridgePart, bridgeRead, cancelBridge, newTopic, helloInfo, bridgeIntent, createApproval, approvalStatus, decideApproval, answerApproval, pendingApprovals } from './bridge.mjs';
+import { devices, deviceFromRequest, pairDevice, removeDevice, setActive, queuePc, takeQueue, deviceHello, pcStatus, setWorkMode, removeRule, setTrust, activeDevice, isOnline } from './devices.mjs';
+import { BridgeError, bridgeSettings, saveBridgeSettings, bridgeStatus, startBridge, bridgePart, bridgeRead, cancelBridge, newTopic, helloInfo, bridgeIntent, createApproval, approvalStatus, decideApproval, answerApproval, pendingApprovals, effectiveMode } from './bridge.mjs';
 import { KbError, getPending, setPending, kbContext, kbStatus, kbSettings, saveKbSettings, addItem, updateItem, addDoc, updateDoc, removeEntry, clearKb, exportKb, loadKb, docText } from './knowledge.mjs';
+import { voiceCut, speakable, DETAIL_RE } from './voicecut.mjs';
 
 const GROQ_BASE = () => globalThis.process?.env?.NERV_GROQ_BASE || 'https://api.groq.com/openai/v1';
 const HISTORY_TURNS = 40; // saklanan son mesaj sayisi
@@ -34,7 +35,7 @@ Kurallar:
 - Cevapların sesli okunacak. Düz, konuşma diliyle Türkçe yaz. Liste, madde işareti, başlık, emoji, yıldız ve kod kullanma.
 - Bir insan gibi konuş: sıcak, doğal, akıcı; Adil'i iyi tanıyan zeki bir yardımcı gibi. Robot gibi kalıp cümle, boş onay ("tabii", "harika soru", "elbette yardımcı olurum"), selamlama ve soruyu tekrar etme yok. Doğrudan konuya gir.
 - Cevap vermeden önce gerçekten düşün: soruyu anla, gerekiyorsa seçenekleri karşılaştır, hesapla, artısını eksisini tart ve bir sonuca var. Sesli kısımda düşünme sürecini değil, vardığın sonucu söyle; gerekiyorsa tek cümlelik gerekçesini ekle ("çünkü ..."). Ezberden genel laf etme, Adil'in durumuna özgü cevap ver.
-- Kısa tut: varsayılan bir iki cümle (karar ya da hesap gerekiyorsa sonuç + tek cümle gerekçe). Adil "detay ver", "anlat" ya da "uzun anlat" derse uzat.
+- Kısa tut: sesli kısım en çok iki kısa cümle (yaklaşık 25-30 kelime); karar ya da hesap gerekiyorsa sonuç + tek cümle gerekçe. "Ayrıntı panelde" gibi bir şey söyleme. Adil "detay ver", "anlat" ya da "uzun anlat" derse uzat.
 - Adil fikrini, kararını ya da önerini sorarsa net bir görüş söyle, kaçamak cevap verme. Sorulmadıkça öneri, uyarı ve soru ekleme.
 - İsmiyle hitap etme; gerekmedikçe "Adil" deme.
 - Bilmediğin ya da yapamadığın şeyi tek cümleyle söyle, uydurma.
@@ -746,6 +747,7 @@ const SILENT_RE = /\[\[\s*SESS[İI]Z\s*\]\]/iu;
 
 async function converse(store, config, text, memory, screens = 1, { followUp = false, onSentence = null, onTier = null, via = 'yazi', speakerOk = false } = {}) {
   const { history, journal } = memory;
+  let fallbackNotice = null;
   // Kopru bagli degilken "ben cevaplayayim mi?" sorusuna evet: bekleyen soru normal beyinle cevaplanir
   let skipBridge = false;
   const pend = await getPending(store);
@@ -766,9 +768,18 @@ async function converse(store, config, text, memory, screens = 1, { followUp = f
     await saveTurn(store, history, text, approved);
     return { reply: approved, rest: approved, actions: [{ type: 'bridge', status: true }], notice: null, timing: { model: 0, tier: 'kopru' } };
   }
+  // "Detay ver / devamini oku": son cevabin sesli okunmayan kismi (modelsiz)
+  if (DETAIL_RE.test(text) && String(text).trim().split(/\s+/).length <= 6) {
+    const more = await lastMore(store, history);
+    if (more) {
+      await saveTurn(store, history, text, more);
+      return { reply: more, rest: more, actions: [{ type: 'speak', all: true }], notice: null, timing: { model: 0, tier: 'hafiza' } };
+    }
+  }
   // Claude koprusu komutlari (ve kopru modu acikken her soru) bilgisayardaki Claude'a gider
-  const bridged = skipBridge ? null : await bridgeTurn(store, text, history);
-  if (bridged) return bridged;
+  const bridged = skipBridge ? null : await bridgeTurn(store, text, history, { followUp });
+  if (bridged?.fallback) { fallbackNotice = bridged.notice; if (!followUp) onSentence?.(bridged.notice); }
+  else if (bridged) return bridged;
   // Istem iki parca: degismeyen onek (kurallar + Adil hakkinda bilgiler) onbellege girer,
   // saat, ekran, gunluk gibi her istekte degisen kisim onun arkasina gelir.
   const prevUser = [...history].reverse().find((m) => m.role === 'user')?.content || '';
@@ -790,7 +801,7 @@ async function converse(store, config, text, memory, screens = 1, { followUp = f
   if (followUp) system += '\n\nBu son cümlede "Nerv" denmedi; yalnızca az önceki konuşmanın devamı olabileceği için sana iletildi. Cümle sana yöneltilmiş açık bir soru ya da istek değilse (yarım, anlamsız, senin kendi cevabının yankısı ya da başkasıyla konuşma gibi görünüyorsa) yalnızca [[SESSIZ]] yaz, başka hiçbir şey yazma. Anlamadığını söyleme, soru sorma.';
   const messages = [...history.map((m) => ({ role: m.role, content: m.content })), { role: 'user', content: text }];
   const plan = await claudePlan(store, config);
-  let notice = null;
+  let notice = fallbackNotice;
   if (plan.reason === 'budget') notice = `Bu ayın ${BUDGET.totalUsd} dolarlık Claude bütçesi doldu, ay sonuna kadar ücretsiz modelle cevaplıyorum.`;
   else if (plan.claude && !plan.search) system += '\n\nBu ay web araması bütçesi doldu; güncel bilgi sorulursa bilginin eski olabileceğini söyle.';
   let tier = pickTier(text);
@@ -856,6 +867,21 @@ async function converse(store, config, text, memory, screens = 1, { followUp = f
   return { reply, rest, actions, notice, timing };
 }
 
+/** Son cevabin (Nerv ya da kopru, hangisi yeniyse) sesli okunmayan kismi. */
+async function lastMore(store, history) {
+  const last = [...history].reverse().find((m) => m.role === 'assistant');
+  const bl = await store.get('bridge:last');
+  const job = await store.get('bridge:job');
+  const lastAt = (await store.get('turn:at')) || 0;
+  let full = last?.content || '';
+  // Kopru cevabi daha yeniyse onu oku (bitmis ya da hala yaziliyor)
+  if (job?.text && job.at >= lastAt - 5000) full = job.result || job.text;
+  else if (bl && bl.at >= lastAt) full = bl.a;
+  full = full.replace(/\[\[[^\]]*\]\]|\([^)]*gönderildi[^)]*\)/g, '').trim();
+  const { more } = voiceCut(speakable(full));
+  return more ? more.slice(0, 1500) : '';
+}
+
 /** Kopru sorusunu yardimciya iletir. Yeni oturumda (istenirse) hafiza ozeti de eklenir. */
 async function askBridge(store, text, { fresh = false } = {}) {
   const set = await bridgeSettings(store);
@@ -864,12 +890,19 @@ async function askBridge(store, text, { fresh = false } = {}) {
 }
 
 /** Cumle kopru komutuysa isler ve Nerv'in kisa cevabini dondurur; degilse null. */
-async function bridgeTurn(store, text, history) {
-  const set = await bridgeSettings(store);
+async function bridgeTurn(store, text, history, { followUp = false } = {}) {
   const job = await store.get('bridge:job');
   const running = !!job && (job.status === 'running' || job.status === 'queued');
-  const it = bridgeIntent(text, { mode: set.mode, running });
+  const mode = await effectiveMode(store);
+  const it = bridgeIntent(text, { mode, running });
   if (!it) return null;
+  if (it.viaMode) {
+    // "Nerv"siz devam cumlesi cok kisaysa (yari kalmis soz, yanki) Claude'a gitmez; beyin [[SESSIZ]] ile eler
+    if (followUp && String(text).trim().split(/\s+/).length < 3) return null;
+    // Yardimci bagli degilse tek cumleyle soyle, normal beyin cevaplasin
+    const pc = await activeDevice(store);
+    if (!pc || !isOnline(pc)) return { fallback: true, notice: 'Sunucudaki Claude şu an bağlı değil; bu cevabı ben veriyorum.' };
+  }
   let say;
   const actions = [];
   const queue = (a) => queuePc(store, a);
@@ -918,6 +951,7 @@ async function bridgeTurn(store, text, history) {
 async function saveTurn(store, history, text, reply) {
   const next = [...history, { role: 'user', content: text, t: stamp() }, { role: 'assistant', content: reply, t: stamp() }];
   await store.set('history', next.slice(-HISTORY_TURNS));
+  await store.set('turn:at', Date.now());
 }
 
 // ---- Sesle hafiza: hatirla / unut ---------------------------------------------

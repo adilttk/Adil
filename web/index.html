@@ -66,6 +66,7 @@
         <p id="diag" class="score">Mikrofon: kapalı</p>
         <p id="lap" class="score"></p>
         <button id="its-me" hidden>Bu bendim, beni tanı</button>
+        <button id="quick-enroll" hidden>Konuşarak kesebilmek için sesini tanıt (15 sn)</button>
       </div>
       <section class="panel big" data-slot="sag"></section>
       <div class="hud-bottom">
@@ -165,6 +166,14 @@
     </label>
     <button id="set-barge-enroll" hidden>Sesimi tanıt (Nerv'i yalnızca ben keseyim)</button>
     <label class="row">
+      <span>Kulaklık modu<small>Açıkken Nerv okurken de dinler; yaklaşık 0,4 saniye konuşunca hemen susar ve seni dinler (ses tanıtmak gerekmez). Kulaklıkla kullan: hoparlörde Nerv kendi sesini duyup kendini kesebilir. <b id="set-headphones-hint"></b></small></span>
+      <input type="checkbox" id="set-headphones">
+    </label>
+    <label class="row">
+      <span>"Nerv" demeden her söz komut<small>Açıkken "Nerv" demesen de duyduğu her cümleyi komut sayar (anlamsız ya da sana yöneltilmemiş görünenleri atlamaya çalışır). Odada başkası konuşursa, televizyon açıksa o sözler de komut sayılabilir ve köprü açıksa sunucudaki Claude'a gidebilir. Varsayılan kapalı.</small></span>
+      <input type="checkbox" id="set-nowake">
+    </label>
+    <label class="row">
       <span>Sadece benim sesimi dinle<small>Açıkken Nerv yalnızca senin sesini dinler, başkalarını cihazda atar. Kapalıyken herkesin sesini anlar ama yakındaki başka kişilerin konuşması da yazıya çevrilmek üzere buluta gider. Cevap vermesi için yine "Nerv" diye seslenmek gerekir.</small></span>
       <input type="checkbox" id="set-onlyme">
     </label>
@@ -185,6 +194,7 @@
       <label>Hız <b id="set-rate-val"></b><input id="set-rate" type="range" min="0.8" max="1.4" step="0.05"></label>
       <button id="set-tts-save">Kaydet</button>
       <button id="set-voice-test" class="primary">Dinle</button>
+      <p id="set-edge-hint" class="note" hidden>Bu tarayıcıda doğal Türkçe ses yok. Daha doğal ses için Nerv'i Microsoft Edge ile aç (Edge'in "Online (Natural)" sesleri ücretsizdir).</p>
     </div>
     <div class="col">
       <span>Bilgisayar yardımcısı<small>Bilgisayarına kurulan küçük program; Nerv'in program, klasör ve site açmasını, pencere taşımasını, sesi ve müziği ayarlamasını, ekranı kilitlemesini sağlar. Dosya silme, komut çalıştırma, yazı yazma kapalıdır. Kurulum: nerv klasöründeki desktop/kur.bat dosyasına çift tıkla. Birden çok makine (ev bilgisayarı, bulut sunucu) eşleşebilir; komutlar ve Claude köprüsü "etkin" seçilene gider. <b id="set-pc-info"></b></small></span>
@@ -197,7 +207,7 @@
     </div>
     <div class="col" id="set-br">
       <span>Claude köprüsü<small>"Nerv, Claude'a sor: ..." dediğinde soru, etkin makinedeki Claude Code'a gider; cevap canlı olarak "Claude köprüsü" panelinde akar, ilk cümlesi sesli okunur. Claude yalnızca kurulumda seçilen tek klasörü okur; dosya değiştiremez, komut çalıştıramaz. Köprü senin Claude aboneliğinle çalışır, Nerv'in aylık 50 $ bütçesinden düşmez. Kurulum: nerv klasöründeki KOPRU-KURULUM.md. <b id="set-br-info"></b></small></span>
-      <label class="row"><span>Köprü modu<small>Açıkken "Nerv ..." diye sorduğun her şey Claude'a gider. Sesle: "Nerv, köprü modunu aç / kapat".</small></span><input type="checkbox" id="set-br-mode"></label>
+      <label class="row"><span>Köprü modu<small>Açıkken "Nerv ..." diye söylediğin her şey doğrudan Claude'a gider; "Claude'a sor" demen gerekmez. Durdurma, onay, panel/ayar, hafıza ("bunu hatırla"), "detay ver" ve Trendyol onayları Nerv'de kalır. Etkin makine iş modunda bağlıyken kendiliğinden açıktır; seçimin sunucuda saklanır. Yardımcı bağlı değilse Nerv söyler ve kendisi cevaplar. Sesle: "Nerv, köprü modunu aç / kapat". <b id="set-br-auto"></b></small></span><input type="checkbox" id="set-br-mode"></label>
       <label class="row"><span>Yeni konuya hafıza özeti ekle<small>Her yeni köprü oturumunun başına "Adil hakkında" hafızasının özeti eklenir.</small></span><input type="checkbox" id="set-br-memory"></label>
     </div>
     <div class="col">

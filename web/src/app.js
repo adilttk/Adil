@@ -13,6 +13,7 @@ import { initPanels, slotFrom, TYPES } from './panels.js';
 import { createMouth, splitSentences } from './voice.js';
 import { initTrendyol } from './trendyol-ui.js';
 import { initBridge } from './bridge-ui.js';
+import { voiceLimiter, DETAIL_RE } from '../../brain/voicecut.mjs';
 
 const $ = (id) => document.getElementById(id);
 const store = {
@@ -22,6 +23,7 @@ const store = {
 };
 
 const ENROLL_SECONDS = 20; // tanitma icin gereken toplam konusma
+const QUICK_ENROLL_SECONDS = 15; // ana ekrandaki "konusarak kesebilmek icin" kisa tanitma
 const MIN_VERIFY_SECONDS = 0.7; // bundan kisa parcalar guvenilir taninamaz
 const API_TIMEOUT_MS = 35000; // web aramali cevaplar 10-20 sn surebilir
 const STREAM_TIMEOUT_MS = 120000; // derin dusunme (en guclu model) daha uzun surebilir; cumleler geldikce okunur
@@ -45,7 +47,10 @@ const state = {
   journal: store.get('journal') !== '0',
   bargeIn: store.get('bargeIn') !== '0', // Adil konusunca Nerv sussun
   lvl: 0,
-  bargeLevel: store.get('bargeLevel') || 'dusuk', // kesme hassasiyeti: dusuk | orta | yuksek
+  bargeLevel: store.get('bargeLevel') || 'orta', // kesme hassasiyeti: dusuk | orta | yuksek
+  headphones: store.get('headphones') === '1', // kulaklik modu: okurken de dinler, ~0,4 sn konusmada keser (profil gerekmez)
+  noWake: store.get('noWake') === '1', // "Nerv" demeden her soz komut (varsayilan kapali)
+  bargeAt: 0, // kesme olcumu: konusmanin basladigi an
   barge: null, // Nerv okurken kareleri izleyen sayac
   ring: [], // Nerv okurken son ~1,3 sn'lik mikrofon kareleri (konusmaci kontrolu icin)
   bargeChecking: false,
@@ -380,7 +385,7 @@ async function openMic() {
 /** Durum satiri icin mikrofonun gercek durumu; Nerv okurken bilerek dinlenmedigini da soyler. */
 function micText() {
   if (!micLive()) return 'kapalı';
-  if (state.speaking) return state.profile && state.bargeIn ? 'açık (Nerv konuşuyor, yalnızca sen kesebilirsin)' : 'Nerv konuşuyor, okuma bitince dinliyor';
+  if (state.speaking) return state.headphones ? 'açık (kulaklık modu: konuşunca keser)' : state.profile && state.bargeIn ? 'açık (Nerv konuşuyor, yalnızca sen kesebilirsin)' : 'Nerv konuşuyor, okuma bitince dinliyor';
   if (Date.now() - state.speakingEndedAt < 1000) return 'açık (yankı bekleniyor)';
   return 'açık';
 }
@@ -415,14 +420,24 @@ async function ensureEngine() {
       const lvl = Math.min(1, Math.sqrt(s / (frame.length / 4)) * 12);
       state.lvl = state.lvl * 0.6 + lvl * 0.4;
       $('orb').style.setProperty('--lvl', state.speaking ? '0' : state.lvl.toFixed(2));
-      if (!(state.mode === 'listen' && state.speaking && state.bargeIn && state.profile && state.speakerSession)) {
+      // Kulaklik modu: yanki yok sayilir, profil gerekmez, kisa konusmada hemen kesilir
+      const hp = state.headphones;
+      if (!(state.mode === 'listen' && state.speaking && (hp || (state.bargeIn && state.profile && state.speakerSession)))) {
         if (state.ring.length) state.ring = [];
+        if (state.barge?.level !== (hp ? 'kulaklik' : state.bargeLevel)) state.barge = null;
+        state.bargeAt = 0;
         return;
       }
       state.ring.push(new Float32Array(frame));
       if (state.ring.length > 40) state.ring.shift();
-      if (!state.barge) state.barge = bargeTracker(state.bargeLevel);
-      if (!state.bargeChecking && state.barge.push(probs.isSpeech, (frame.length / SAMPLE_RATE) * 1000, isLowRumble(frame))) checkBarge();
+      const level = hp ? 'kulaklik' : state.bargeLevel;
+      if (!state.barge || state.barge.level !== level) state.barge = Object.assign(bargeTracker(level), { level });
+      if (probs.isSpeech >= 0.5 && !state.bargeAt) state.bargeAt = performance.now();
+      if (probs.isSpeech < 0.3) state.bargeAt = 0;
+      if (!state.bargeChecking && state.barge.push(probs.isSpeech, (frame.length / SAMPLE_RATE) * 1000, isLowRumble(frame))) {
+        if (hp) bargeNow('kulaklık');
+        else checkBarge();
+      }
     },
     onVADMisfire: () => {
       if (state.interrupted && !state.speaking) return resumeIfFalseAlarm();
@@ -445,6 +460,18 @@ async function ensureSpeaker() {
   return speakerLoading;
 }
 
+/** Soz kesme: okuma aninda durur, konusma parcasi Adil'in sayilir ve bitince islenir. Gecikme olculur. */
+function bargeNow(why) {
+  if (!state.speaking) return;
+  state.barged = true;
+  state.interrupted = state.speechParts ? state.speechParts.slice(Math.max(0, state.speechIdx - 1)) : null;
+  mouth.cancel();
+  const ms = state.bargeAt ? Math.round(performance.now() - state.bargeAt) : null;
+  $('score').textContent = `kesildi (${why})${ms !== null ? ` · ${ms} ms` : ''}`;
+  state.bargeAt = 0;
+  setOrb('hearing', 'Dinliyorum');
+}
+
 /** Okuma sirasinda yakalanan konusma Adil'in mi? Oyleyse Nerv susar, cumle bitince islenir. */
 async function checkBarge() {
   state.bargeChecking = true;
@@ -456,10 +483,7 @@ async function checkBarge() {
     const score = cosine(await embed(ort, state.speakerSession, audio), state.profile);
     $('score').textContent = `kesme benzerliği ${score.toFixed(2)}`;
     if (score >= state.threshold - 0.03 && state.speaking) {
-      state.barged = true;
-      state.interrupted = state.speechParts ? state.speechParts.slice(Math.max(0, state.speechIdx - 1)) : null;
-      mouth.cancel();
-      setOrb('hearing', 'Dinliyorum');
+      bargeNow(`ses ${score.toFixed(2)}`);
     } else {
       state.barge?.reset(); // Adil degil (Nerv'in kendi sesi ya da gurultu): okumaya devam
     }
@@ -536,17 +560,23 @@ async function sendToBrain(audio, { spk = false } = {}) {
   setOrb('mine', 'Seni duydum');
   setDiag({ sent: `${clock()} gönderiliyor...` });
   setOrb('thinking', 'Düşünüyorum...');
-  const active = Date.now() < state.activeUntil;
+  const active = state.noWake || Date.now() < state.activeUntil;
   const t0 = performance.now();
   const lap = { detect: VAD_REDEMPTION_MS };
   let talk = null;
   let heardEv = null;
   let thinkTimer = null;
-  const speakPart = (text) => {
+  // Sesli cevap en cok 2 kisa cumle (~30 kelime); fazlasi yazili kalir, "detay ver" denince okunur
+  let limit = voiceLimiter();
+  const rawSay = (text) => {
     if (!talk) {
       talk = startTalk({ onFirstAudio: () => { lap.audio = performance.now() - (lap.firstAt || t0); showLap(lap); } });
     }
     talk.add(text);
+  };
+  const speakPart = (text) => {
+    const s = limit ? limit.add(text) : text;
+    if (s) rawSay(s);
   };
   let result;
   try {
@@ -561,15 +591,16 @@ async function sendToBrain(audio, { spk = false } = {}) {
           lap.upload = Math.max(0, performance.now() - t0 - (ev.timing?.stt || 0));
           lap.stt = ev.timing?.stt;
           lap.heardAt = performance.now();
+          if (DETAIL_RE.test(ev.text || '')) limit = null; // "detay ver": sinir yok
           if (ev.addressed && ev.wake) {
             state.interrupted = null;
             log('me', ev.text);
             // Cevap gecikirse sessiz kalma: kisa bir "dusunuyorum"
-            thinkTimer = setTimeout(() => { if (!lap.firstAt) speakPart('Düşünüyorum.'); }, THINK_SAY_MS);
+            thinkTimer = setTimeout(() => { if (!lap.firstAt) rawSay('Düşünüyorum.'); }, THINK_SAY_MS);
           }
         } else if (ev.type === 'tier') {
           lap.tier = ev.tier;
-          if (ev.tier === 'derin' && heardEv?.wake) { clearTimeout(thinkTimer); speakPart('Derin düşünüyorum, biraz sürebilir.'); }
+          if (ev.tier === 'derin' && heardEv?.wake) { clearTimeout(thinkTimer); rawSay('Derin düşünüyorum, biraz sürebilir.'); }
         } else if (ev.type === 'say') {
           if (!lap.firstAt) { lap.firstAt = performance.now(); lap.first = lap.firstAt - (lap.heardAt || t0); }
           clearTimeout(thinkTimer);
@@ -607,6 +638,7 @@ async function sendToBrain(audio, { spk = false } = {}) {
   state.interrupted = null;
   if (!heardEv?.wake) log('me', result.text);
   if (result.notice) log('note', result.notice);
+  if (result.actions?.some((a) => a.type === 'speak' && a.all)) limit = null;
   if (result.actions?.length) runActions(result.actions);
   if (result.reply) {
     log('nerv', result.reply);
@@ -698,6 +730,7 @@ setInterval(async () => {
 }, 30000);
 
 function listeningText() {
+  if (state.noWake) return 'Dinliyorum (her söz komut)';
   return Date.now() < state.activeUntil ? 'Dinliyorum, devam et' : 'Dinliyorum. "Nerv" diye seslen';
 }
 
@@ -715,10 +748,11 @@ async function onEnrollSegment(audio, seconds) {
   }
   for (const piece of pieces) state.enroll.embeds.push(await embed(ort, state.speakerSession, piece));
   state.enroll.seconds += seconds;
-  const pct = Math.min(100, (state.enroll.seconds / ENROLL_SECONDS) * 100);
+  const target = state.enroll.target || ENROLL_SECONDS;
+  const pct = Math.min(100, (state.enroll.seconds / target) * 100);
   $('enroll-bar').style.width = `${pct}%`;
   $('enroll-status').textContent = `Güzel, devam et. ${Math.round(pct)}%`;
-  if (state.enroll.seconds >= ENROLL_SECONDS && state.enroll.embeds.length >= 2) finishEnroll();
+  if (state.enroll.seconds >= target && state.enroll.embeds.length >= 2) finishEnroll();
 }
 
 function finishEnroll() {
@@ -731,6 +765,7 @@ function finishEnroll() {
     min = Math.min(min, cosine(embeds[i], rest));
   }
   state.threshold = Math.max(0.55, Math.min(MAX_AUTO_THRESHOLD, min - 0.1));
+  state.quickEnroll = false;
   store.set('profile', JSON.stringify(Array.from(state.profile)));
   store.set('threshold', String(state.threshold));
   state.mode = 'idle';
@@ -747,7 +782,7 @@ $('enroll-start').addEventListener('click', async () => {
   $('enroll-status').textContent = 'Hazırlanıyor...';
   try {
     await ensureEngine();
-    state.enroll = { embeds: [], seconds: 0 };
+    state.enroll = { embeds: [], seconds: 0, target: state.quickEnroll ? QUICK_ENROLL_SECONDS : ENROLL_SECONDS };
     $('enroll-bar').style.width = '0%';
     state.mode = 'enroll';
     await state.vad.start();
@@ -880,6 +915,7 @@ function runActions(actions) {
       panels?.refresh('trendyol');
       continue;
     }
+    if (a.type === 'speak') continue; // "detay ver": sinirsiz okuma isareti (sendToBrain'de)
     if (a.type === 'bridge') {
       bridge.onAction(a);
       continue;
@@ -1020,11 +1056,16 @@ function fillVoices() {
   sel.replaceChildren();
   $('set-tts-key-wrap').hidden = prov === 'cihaz';
   $('set-tts-region-wrap').hidden = prov !== 'azure';
+  $('set-edge-hint').hidden = true;
   if (prov === 'cihaz') {
     const list = mouth.deviceVoices();
     if (!list.length) add('', 'Türkçe ses bulunamadı (varsayılan)');
     for (const v of list) add(v.name, v.name);
     sel.value = mouth.deviceVoice?.name || '';
+    // Dogal cihaz sesi yoksa (Chrome vb.) masaustunde Edge oner; iPhone icin aciklama yukarida
+    const natural = list.some((v) => /natural|premium|enhanced|geli[sş]mi[sş]/i.test(v.name));
+    const ios = /iPhone|iPad|iPod/.test(navigator.userAgent);
+    $('set-edge-hint').hidden = natural || ios || /Edg\//.test(navigator.userAgent);
     return;
   }
   const p = ttsInfo?.providers?.[prov];
@@ -1475,6 +1516,9 @@ $('open-settings').addEventListener('click', () => {
   $('set-barge').checked = state.bargeIn;
   $('set-barge-level').value = state.bargeLevel;
   showBargeInfo();
+  $('set-headphones').checked = state.headphones;
+  $('set-nowake').checked = state.noWake;
+  suggestHeadphones();
   $('set-onlyme').checked = state.onlyMe;
   $('set-threshold').value = String(state.threshold);
   $('set-threshold-val').textContent = state.threshold.toFixed(2);
@@ -1550,6 +1594,56 @@ $('set-logout').addEventListener('click', () => {
 });
 
 boot();
+
+// ---- Araya girme ve uyandirma ayarlari ----------------------------------------
+
+/** Ana ekran: ses profili yoksa ve kulaklik modu kapaliysa tek dokunusluk kisa ses tanitma onerisi. */
+function showQuickEnroll() {
+  $('quick-enroll').hidden = !!state.profile || state.headphones || state.onlyMe;
+}
+$('quick-enroll').addEventListener('click', () => {
+  if (state.running) stop();
+  state.quickEnroll = true;
+  $('enroll-bar').style.width = '0%';
+  $('enroll-status').textContent = '15 saniye kadar doğal konuş ya da metni oku; bitince Nerv seni konuşarak kesebilmen için tanır.';
+  show('enroll');
+});
+setInterval(showQuickEnroll, 2000);
+showQuickEnroll();
+
+/** Cikis aygiti kulaklik gibi gorunuyorsa kulaklik modunu oner (etiketler mikrofon izninden sonra gelir). */
+async function suggestHeadphones() {
+  const hint = $('set-headphones-hint');
+  hint.textContent = '';
+  try {
+    const list = await navigator.mediaDevices.enumerateDevices();
+    const hp = list.find((d) => (d.kind === 'audiooutput' || d.kind === 'audioinput') && /kulakl|headphone|headset|earbud|earphone|airpods|buds|hands-?free/i.test(d.label));
+    if (hp && !state.headphones) hint.textContent = `Kulaklık algılandı (${hp.label}): bu modu açabilirsin.`;
+  } catch { /* desteklenmiyor */ }
+}
+$('set-headphones').addEventListener('change', (e) => {
+  state.headphones = e.target.checked;
+  state.barge = null;
+  store.set('headphones', state.headphones ? '1' : '0');
+  showQuickEnroll();
+  suggestHeadphones();
+});
+$('set-nowake').addEventListener('change', (e) => {
+  if (e.target.checked && !confirm('"Nerv" demeden her söz komut sayılsın mı?\n\nAçıkken odadaki başka konuşmalar, televizyon ya da telefon sesi de komut sayılabilir; köprü açıksa bu sözler sunucudaki Claude\'a gidebilir ve iş modunda onay kartı doğurabilir. Anlamsız ya da sana yöneltilmemiş görünen cümleler atlanmaya çalışılır ama garanti değildir. Kapatmak için bu kutuyu kaldır.')) {
+    e.target.checked = false;
+    return;
+  }
+  state.noWake = e.target.checked;
+  store.set('noWake', state.noWake ? '1' : '0');
+  setOrb('listening', listeningText());
+});
+
+// Telefonda buyuk dokunma alani: Nerv okurken ana ekranda bos bir yere dokunmak da hemen susturur
+document.addEventListener('pointerdown', (e) => {
+  if (!state.speaking || $('view-main').hidden) return;
+  if (e.target.closest?.('button, a, input, select, textarea, label, summary, details, .panel, .br-overlay, header')) return;
+  hush();
+}, { capture: true });
 
 // Yerel gelistirmede mikrofonsuz deneme icin (yalnizca localhost)
 if (location.hostname === 'localhost') window.__nerv = { sendToBrain, speak, mouth, state };

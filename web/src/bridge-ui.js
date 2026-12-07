@@ -1,6 +1,7 @@
 // Claude koprusu (sayfa): canli cevabi kisa araliklarla okur, ilk cumleyi hemen seslendirir,
 // tam cevabi "Claude koprusu" panelinde gosterir. Ayarlar'daki kopru bolumu de burada.
 
+import { voiceCut, speakable } from '../../brain/voicecut.mjs';
 const READ_MS = 600;
 const SPOKEN_MAX = 260; // sesli okunacak en uzun kisim; gerisi panelde
 
@@ -13,21 +14,29 @@ const el = (tag, cls, text) => {
 
 /** Metnin ilk tam cumlesi (ya da iki kisa cumlesi). Cumle bitmediyse null. */
 export function firstSpoken(text, done = false) {
-  const t = String(text || '').replace(/```[\s\S]*?(```|$)/g, ' ').replace(/[#*_`>|]/g, '').replace(/\s+/g, ' ').trim();
+  // Sesli okunacak kisim: kod, liste, yol ve adresler atlanir; en cok 2 kisa cumle (~30 kelime)
+  const t = speakable(text);
+  const cut = voiceCut(t);
+  // Iki cumle (ya da kelime siniri) dolduysa ya da cevap bittiyse hemen; yoksa ilk tam cumle beklenir
+  if (done || cut.more) return cut.say || null;
+  return firstSentenceOld(t);
+}
+
+function firstSentenceOld(t) {
   const re = /[.!?…](?=\s|$)/g;
   let end = -1;
   let m;
   while ((m = re.exec(t))) {
     if (m.index + 1 >= 25) { end = m.index + 1; break; }
   }
-  if (end < 0) return done && t ? t.slice(0, SPOKEN_MAX) : null;
+  if (end < 0) return null;
   let s = t.slice(0, end);
   // ilk cumle cok kisaysa ikincisini de al
   if (s.length < 60) {
     const next = t.slice(end).match(/^\s*[^.!?…]+[.!?…](?=\s|$)/);
     if (next && s.length + next[0].length <= SPOKEN_MAX) s += next[0];
   }
-  return s.length > SPOKEN_MAX ? `${s.slice(0, SPOKEN_MAX - 1).replace(/\s+\S*$/, '')}…` : s;
+  return voiceCut(s).say;
 }
 
 export function initBridge({ $, api, log, speak, refreshPanels: refreshOuter }) {
@@ -125,8 +134,9 @@ export function initBridge({ $, api, log, speak, refreshPanels: refreshOuter }) 
       live.error = r.error || null;
       if (r.approvals) setApprovals(r.approvals);
       const done = r.status !== 'running' && r.status !== 'queued';
-      if (!live.spoken && live.text) {
-        const s = firstSpoken(live.text, done);
+      // Yalnizca sonuc okunur: is bitince Claude'un son cevabi (arac oncesi "yapiyorum" cumleleri degil), en cok 2 kisa cumle
+      if (done && !live.spoken && (r.result || live.text) && r.status === 'done') {
+        const s = firstSpoken(r.result || live.text, true);
         if (s) { live.spoken = true; speak(s); }
       }
       notify();
@@ -285,6 +295,7 @@ Onaylıyor musun?`)) decide(a.id, true).catch((e) => log('err', e.message)); });
     try {
       const s = await api('/api/bridge');
       $('set-br-mode').checked = s.settings.mode;
+      $('set-br-auto').textContent = s.settings.auto ? `Şu an otomatik: ${s.settings.mode ? 'açık' : 'kapalı'}.` : 'Elle seçildi.';
       $('set-br-memory').checked = s.settings.memory;
       $('set-br-info').textContent = !s.paired ? 'Önce bilgisayar yardımcısını eşleştir.' : !s.online ? `Etkin makine (${s.device}) şu an bağlı değil.` : s.ready ? `Etkin makine: ${s.device}, klasör: ${s.dir}.` : `Etkin makine (${s.device}) bağlı ama köprü klasörü seçilmemiş; KOPRU-KURULUM.md.`;
     } catch (err) {

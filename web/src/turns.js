@@ -22,6 +22,7 @@ export const BARGE_LEVELS = {
   dusuk: { prob: 0.9, ms: 1000 }, // zor kesilir (varsayilan): tir, motor, televizyon kesmez
   orta: { prob: 0.8, ms: 800 },
   yuksek: { prob: 0.65, ms: 500 },
+  kulaklik: { prob: 0.6, ms: 400 }, // kulaklik modu: yanki yok, ses kontrolu yapilmadan hemen keser
 };
 
 /**
