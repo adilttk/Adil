@@ -17,7 +17,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { createBridge, checkWorkDirs } from './kopru.mjs';
+import { createBridge, checkWorkDirs, gitBashPath } from './kopru.mjs';
 
 export const HOME_DIR = process.env.NERV_PC_DIR || path.join(process.env.LOCALAPPDATA || os.homedir(), 'NervPC');
 const CONFIG = path.join(HOME_DIR, 'config.json');
@@ -33,6 +33,64 @@ export function serverFrom(input) {
     if (u.protocol === 'https:' || (u.protocol === 'http:' && /^(localhost|127\.0\.0\.1)$/.test(u.hostname))) return u.origin;
   } catch { /* gecersiz adres */ }
   return DEFAULT_SERVER;
+}
+
+/** Kurulum girdisi temizligi: bastaki/sondaki bosluk, tirnak, virgul, noktali virgul atilir. */
+export function cleanInput(v) {
+  return String(v ?? '').replace(/^[\s"'“”‘’`,;]+|[\s"'“”‘’`,;]+$/g, '');
+}
+
+/** Klasor yolunu temizler ve dogrular. Gecersizse {error}, gecerliyse {dir}. (Var olup olmadigina bakmaz.) */
+export function cleanDir(v, { home = os.homedir(), platform = process.platform } = {}) {
+  let p = cleanInput(v);
+  if (!p) return { error: 'Klasör yolu boş.' };
+  if (/[<>"|?*]/.test(p.replace(/^[a-z]:/i, ''))) return { error: `Klasör yolunda geçersiz karakter var: ${p}` };
+  if (platform === 'win32' ? !/^([a-z]:[\\/]|\\\\)/i.test(p) : !path.isAbsolute(p)) return { error: `Tam yol yaz (ör. C:\\Isler): ${p}` };
+  p = path.resolve(p);
+  if (p === path.parse(p).root || p.toLowerCase() === path.resolve(home).toLowerCase()) return { error: 'Diskin kökü ya da kullanıcı klasörünün tamamı seçilemez; ayrı bir klasör seç.' };
+  return { dir: p };
+}
+
+/** Kayitli ayardaki hatali yollari (sondaki virgul vb.) duzeltir. Degisiklik varsa yeni ayari dondurur. */
+export function repairConfig(cfg) {
+  if (!cfg) return null;
+  const next = { ...cfg };
+  let changed = false;
+  if (typeof cfg.key === 'string' && cleanInput(cfg.key) !== cfg.key) { next.key = cleanInput(cfg.key); changed = true; }
+  if (cfg.bridgeDir) {
+    const r = cleanDir(cfg.bridgeDir);
+    if (r.dir !== cfg.bridgeDir) { next.bridgeDir = r.dir || null; changed = true; }
+  }
+  if (Array.isArray(cfg.workDirs)) {
+    const dirs = [...new Set(cfg.workDirs.map((d) => cleanDir(d).dir).filter(Boolean))];
+    if (JSON.stringify(dirs) !== JSON.stringify(cfg.workDirs)) { next.workDirs = dirs; changed = true; }
+  }
+  return changed ? next : null;
+}
+
+async function ask(q) {
+  const rl = (await import('node:readline')).createInterface({ input: process.stdin, output: process.stdout });
+  const a = await new Promise((r) => rl.question(q, r));
+  rl.close();
+  return a;
+}
+
+/** Klasoru sorar: gecersizse yeniden sorar, yoksa "olusturayim mi" der. */
+async function askDir(initial, fallback) {
+  let input = initial;
+  for (let i = 0; i < 10; i++) {
+    if (input === undefined || input === null) input = await ask(`Klasör (boş bırakırsan: ${fallback}): `);
+    const r = cleanDir(cleanInput(input) || fallback);
+    input = null;
+    if (r.error) { console.log(`  ${r.error}`); continue; }
+    if (!fs.existsSync(r.dir)) {
+      const yes = cleanInput(await ask(`  "${r.dir}" yok. Oluşturayım mı? (E/H): `)).toLocaleLowerCase('tr');
+      if (yes !== 'e' && yes !== 'evet') continue;
+      fs.mkdirSync(r.dir, { recursive: true });
+    } else if (!fs.statSync(r.dir).isDirectory()) { console.log('  Bu bir dosya, klasör değil.'); continue; }
+    return r.dir;
+  }
+  throw new Error('Geçerli bir klasör seçilmedi.');
 }
 
 const ascii = (s) => String(s || '').toLocaleLowerCase('tr').replace(/ğ/g, 'g').replace(/ü/g, 'u').replace(/ş/g, 's').replace(/ı/g, 'i').replace(/ö/g, 'o').replace(/ç/g, 'c').replace(/[^a-z0-9]+/g, ' ').trim();
@@ -157,7 +215,11 @@ export function plan(action, { apps = {}, home = os.homedir(), exists = fs.exist
 function log(entry) {
   const line = JSON.stringify({ t: new Date().toISOString(), ...entry });
   console.log(line);
-  try { fs.appendFileSync(LOG, `${line}\n`); } catch { /* gunluk yazilamadiysa da devam */ }
+  try {
+    // Yeni gunluk BOM'lu UTF-8 baslar: Windows'ta Not Defteri/Get-Content Turkce harfleri dogru gosterir
+    const fresh = !fs.existsSync(LOG) || fs.statSync(LOG).size === 0;
+    fs.appendFileSync(LOG, `${fresh ? '﻿' : ''}${line}\n`);
+  } catch { /* gunluk yazilamadiysa da devam */ }
 }
 
 function run(p) {
@@ -171,7 +233,16 @@ function run(p) {
 }
 
 function readConfig() {
-  try { return JSON.parse(fs.readFileSync(CONFIG, 'utf8')); } catch { return null; }
+  let cfg;
+  try { cfg = JSON.parse(fs.readFileSync(CONFIG, 'utf8')); } catch { return null; }
+  // Eski kurulumdan kalan hatali yollar (sondaki virgul, tirnak...) acilista duzeltilir
+  const fixed = repairConfig(cfg);
+  if (fixed) {
+    try { fs.writeFileSync(CONFIG, JSON.stringify(fixed, null, 2)); } catch { /* yazilamazsa bellekte duzeltilmis hali kullanilir */ }
+    log({ olay: 'ayar-duzeltildi', bridgeDir: fixed.bridgeDir ?? null, workDirs: fixed.workDirs ?? null });
+    return fixed;
+  }
+  return cfg;
 }
 
 async function call(cfg, p, body) {
@@ -196,10 +267,10 @@ async function main(argv) {
   fs.mkdirSync(HOME_DIR, { recursive: true });
   const [cmd, a1, a2] = argv;
   if (cmd === 'eslestir') {
-    const key = String(a2 || '').trim();
+    const key = cleanInput(a2);
     if (key.length < 20) throw new Error('Anahtar sorunu: cihaz anahtarı boş ya da çok kısa. Nerv Ayarlar\'dan kopyalayıp yapıştır.');
-    const server = serverFrom(a1);
-    if (a1 && server !== String(a1).trim().replace(/\/+$/, '')) console.log(`Girilen adres geçerli değil, varsayılan adres kullanılıyor.`);
+    const server = serverFrom(cleanInput(a1));
+    if (a1 && server !== cleanInput(a1).replace(/\/+$/, '')) console.log(`Girilen adres geçerli değil, varsayılan adres kullanılıyor.`);
     console.log(`Nerv adresi: ${server}`);
     const old = readConfig() || {};
     const cfg = { apps: {}, ...old, server, key };
@@ -212,9 +283,8 @@ async function main(argv) {
     // Claude koprusunun calisacagi TEK klasor (yalnizca bu klasor okunabilir)
     const cfg = readConfig();
     if (!cfg) throw new Error('Önce eşleştir.');
-    const dir = path.resolve(String(a1 || '').trim() || path.join(os.homedir(), 'Nerv Kopru'));
-    if (dir === path.parse(dir).root || dir === path.resolve(os.homedir())) throw new Error('Diskin kökü ya da kullanıcı klasörünün tamamı seçilemez; ayrı bir klasör seç.');
-    fs.mkdirSync(dir, { recursive: true });
+    // Arguman verilmisse (kur.bat'tan) once o denenir; gecersizse yeniden sorulur
+    const dir = await askDir(a1, path.join(os.homedir(), 'Nerv Kopru'));
     fs.writeFileSync(CONFIG, JSON.stringify({ ...cfg, bridgeDir: dir }, null, 2));
     log({ olay: 'kopru-klasoru', dir });
     console.log(`Claude köprüsü klasörü: ${dir}`);
@@ -231,7 +301,8 @@ async function main(argv) {
       return;
     }
     if (a1 !== 'ac') throw new Error('Kullanım: node nerv-pc.mjs is-modu ac <klasör> [klasör...]  |  is-modu kapat');
-    const dirs = checkWorkDirs(argv.slice(2).length ? argv.slice(2) : [cfg.bridgeDir].filter(Boolean), { helperDir: HOME_DIR });
+    const given = argv.slice(2).map(cleanInput).filter(Boolean);
+    const dirs = checkWorkDirs(given.length ? given.map((d) => { const r = cleanDir(d); if (r.error) throw new Error(r.error); return r.dir; }) : [cfg.bridgeDir].filter(Boolean), { helperDir: HOME_DIR });
     console.log('İŞ MODU: Claude bu makinede şu klasörlerde dosya oluşturup düzenleyebilecek:');
     for (const d of dirs) console.log(`  ${d}`);
     console.log('Komut çalıştırma, klasör dışına yazma, silme, gönderme gibi işler her seferinde Nerv ekranında senin onayını bekler.');
@@ -260,8 +331,12 @@ async function main(argv) {
     // Is modu onaylari: yardimci yalnizca ister ve sonucu okur; karari Nerv sayfasi verir
     approvals: { request: (b) => call(cfg, '/api/pc/approval', b), status: (id) => call(cfg, `/api/pc/approval?id=${encodeURIComponent(id)}`) },
   });
+  // Windows'ta Git Bash yoksa Claude komutlari PowerShell araciyla calistirir (is modu ikisini de acar)
+  const win = process.platform === 'win32';
+  const gb = win ? gitBashPath() : null;
+  if (win) log(gb ? { olay: 'git-bash', yol: gb } : { olay: 'uyari', mesaj: 'Git for Windows (Git Bash) bulunamadı: Claude komutları PowerShell aracıyla çalıştıracak. Sorun olursa Git for Windows kur (KOPRU-KURULUM.md).' });
   // Kopru bilgisi Nerv'e bildirilir (klasor ayarli mi); soru icerigi degil
-  await call(cfg, '/api/pc/hello', { bridge: { dir: cfg.bridgeDir ? path.basename(cfg.bridgeDir) : null, ready: !!(cfg.bridgeDir && fs.existsSync(cfg.bridgeDir)), work: cfg.workMode === true, workDirs: (cfg.workDirs || []).map((d) => path.basename(d)) } }).catch(() => {});
+  await call(cfg, '/api/pc/hello', { bridge: { platform: process.platform, ...(win ? { gitBash: !!gb } : {}), dir: cfg.bridgeDir ? path.basename(cfg.bridgeDir) : null, ready: !!(cfg.bridgeDir && fs.existsSync(cfg.bridgeDir)), work: cfg.workMode === true, workDirs: (cfg.workDirs || []).map((d) => path.basename(d)) } }).catch(() => {});
   let wait = POLL_MS;
   for (;;) {
     if (fs.existsSync(STOP)) {

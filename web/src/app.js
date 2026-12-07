@@ -326,6 +326,26 @@ function afterAuth() {
   } else {
     panels.refresh();
   }
+  autoKopruPanel();
+}
+
+/**
+ * Yardimci ilk kez baglandiginda ust sag panel kendiliginden "Claude koprusu" olur (bir kez).
+ * Kullanici ust sag paneli degistirdiyse dokunulmaz.
+ */
+let kopruTimer = null;
+async function autoKopruPanel() {
+  clearTimeout(kopruTimer);
+  if (store.get('kopruAuto') || !panels) return;
+  try {
+    const s = await api('/api/pc');
+    if ((s.devices || []).some((d) => d.seenAt)) {
+      if (panels.layout().sag?.type === 'gundem') panels.set('sag', 'kopru');
+      store.set('kopruAuto', '1');
+      return;
+    }
+  } catch { /* sonra yeniden */ }
+  kopruTimer = setTimeout(autoKopruPanel, 60_000);
 }
 
 /** Telefonda sade gorunum: yalnizca cekirdek ve sohbet; diger paneller tek dokunusla acilir. */

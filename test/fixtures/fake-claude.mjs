@@ -11,7 +11,16 @@ const sid = args.includes('--resume') ? args[args.indexOf('--resume') + 1] : '11
 const emit = (o) => process.stdout.write(`${JSON.stringify(o)}\n`);
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
-emit({ type: 'system', subtype: 'init', session_id: sid, cwd: process.cwd(), tools: ['Read', 'Grep', 'Glob'] });
+// Gercek Claude Code gibi: --tools listesi ile bu makinede var olan araclarin kesisimi "init" olayinda bildirilir.
+// FAKE_NO_GIT_BASH=1: Git for Windows olmayan Windows sunucu (Bash araci yok, PowerShell araci var).
+const noGitBash = process.env.FAKE_NO_GIT_BASH === '1';
+const ALL = ['Read', 'Grep', 'Glob', 'Edit', 'Write', 'Bash', 'PowerShell', 'Monitor', 'WebSearch', 'WebFetch', 'TodoWrite', 'Task', 'NotebookEdit'];
+const available = ALL.filter((t) => (t === 'Bash' || t === 'Monitor' ? !noGitBash : t === 'PowerShell' ? noGitBash || process.env.CLAUDE_CODE_USE_POWERSHELL_TOOL === '1' : true));
+const asked = args.includes('--tools') ? args[args.indexOf('--tools') + 1].split(',').filter(Boolean) : available;
+const denied = args.includes('--disallowedTools') ? args[args.indexOf('--disallowedTools') + 1].split(',') : [];
+const tools = available.filter((t) => asked.includes(t) && !denied.includes(t));
+if (args.includes('--permission-prompt-tool')) tools.push(args[args.indexOf('--permission-prompt-tool') + 1]);
+emit({ type: 'system', subtype: 'init', session_id: sid, cwd: process.cwd(), tools });
 
 // Is modu: soru "IZIN:" ile baslayan bir JSON dizisi iceriyorsa her arac cagrisi icin izin aracina sorulur
 // (gercek Claude Code'un --permission-prompt-tool davranisinin taklidi). Kararlar FAKE_CLAUDE_OUT'a yazilir.

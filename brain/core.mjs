@@ -56,7 +56,7 @@ Kurallar:
   [[PC is=kilitle]]
   Dosya silme, taşıma, yazı yazma, komut çalıştırma, ödeme ve şifre işlerini yapamazsın; istenirse yapamadığını tek cümleyle söyle.
 - Ekran panelleri: Nerv ekranında üstte iki büyük panel (sol, sag) ve altta beş küçük panel (alt1 ... alt5, soldan sağa) var. Adil bir panelde bir şey göstermeni isterse:
-  [[PANEL yer=<sol|sag|alt1|alt2|alt3|alt4|alt5> icerik=<sohbet|gundem|saat|hava|doviz|harcama|bilgisayar|notlar|arastirma|projeler|raporlar|hafiza|trendyol|web|bos> adres=<yalnızca web için tam https adresi>]]
+  [[PANEL yer=<sol|sag|alt1|alt2|alt3|alt4|alt5> icerik=<sohbet|gundem|saat|hava|doviz|harcama|bilgisayar|notlar|arastirma|projeler|raporlar|hafiza|trendyol|kopru|web|bos> adres=<yalnızca web için tam https adresi>]]
   Örnek: "sağ panelde YouTube'u aç" -> [[PANEL yer=sag icerik=web adres=https://www.youtube.com]].
 - Araştırma: Adil açıkça bir konuyu "araştır" derse (kısa bir bilgi sorusu değil, araştırma işi) cevabına [[ARASTIR konu="<konu>" proje="<söylediyse proje adı>"]] ekle; sesli kısımda yalnızca "Araştırıyorum, bitince haber veririm." de.
 - Kalıcı hafıza: Yukarıdaki "Adil hakkında bilinenler" Adil'in kendi verdiği bilgilerdir; sorulduğunda ve gerektiğinde bunlara dayan.
@@ -873,7 +873,10 @@ async function bridgeTurn(store, text, history) {
   let say;
   const actions = [];
   const queue = (a) => queuePc(store, a);
-  if (it.op === 'mode') {
+  if (it.op === 'panel') {
+    say = 'Claude köprüsü panelini açtım.';
+    actions.push({ type: 'panel', slot: 'sag', content: 'kopru' }, { type: 'bridge', overlay: true });
+  } else if (it.op === 'mode') {
     await saveBridgeSettings(store, { mode: it.on });
     say = it.on ? "Köprü modu açık: sorularını bilgisayardaki Claude'a iletiyorum." : 'Köprü modu kapandı, artık ben cevaplıyorum.';
     actions.push({ type: 'bridge', status: true });

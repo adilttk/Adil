@@ -30,7 +30,61 @@ export function firstSpoken(text, done = false) {
   return s.length > SPOKEN_MAX ? `${s.slice(0, SPOKEN_MAX - 1).replace(/\s+\S*$/, '')}…` : s;
 }
 
-export function initBridge({ $, api, log, speak, refreshPanels }) {
+export function initBridge({ $, api, log, speak, refreshPanels: refreshOuter }) {
+  // ---- Kendiliginden acilan katman ----
+  // Hicbir panel "Claude koprusu" degilse (ya da telefonda paneller gorunmuyorsa) cevap ve onay kartlari
+  // ekranin ustunde acilan bir katmanda gosterilir.
+  let ov = null; // { box, body, cleanup, seq }
+  let dismissed = null; // kapatilan isin kimligi: ayni is icin bir daha acilmaz
+  const panelVisible = () => [...document.querySelectorAll('.br-live')].some((e) => !e.closest('.br-overlay') && e.offsetParent);
+  async function mountOverlay() {
+    if (!ov) return;
+    const seq = ++ov.seq;
+    const cur = ov;
+    try {
+      const done = await panel(cur.body);
+      if (ov !== cur || seq !== cur.seq) { done(); return; }
+      cur.cleanup?.();
+      cur.cleanup = done;
+    } catch (err) { cur.body.textContent = err.message; }
+  }
+  function closeOverlay() {
+    if (!ov) return;
+    ov.cleanup?.();
+    ov.box.remove();
+    ov = null;
+    dismissed = live.id;
+  }
+  function openOverlay() {
+    if (ov) return;
+    const box = el('div', 'br-overlay');
+    box.setAttribute('role', 'dialog');
+    box.setAttribute('aria-label', 'Claude köprüsü');
+    const top = el('div', 'br-ov-top');
+    const x = el('button', 'br-ov-x', '✕');
+    x.type = 'button';
+    x.title = 'Kapat';
+    x.addEventListener('click', closeOverlay);
+    top.append(el('b', '', 'Claude köprüsü'), x);
+    const body = el('div', 'br-ov-body');
+    box.append(top, body);
+    document.body.append(box);
+    ov = { box, body, cleanup: null, seq: 0 };
+    mountOverlay();
+  }
+  /** Panel yoksa katmani acar. force: sesli "kopru panelini ac" ya da yeni onay. */
+  function maybeOverlay(force = false) {
+    setTimeout(() => {
+      if (ov || panelVisible()) return;
+      if (!force && live.id && dismissed === live.id) return;
+      openOverlay();
+    }, 400);
+  }
+  function refreshPanels() {
+    refreshOuter();
+    if (ov) mountOverlay();
+  }
+
   const live = { id: null, q: '', text: '', status: null, error: null, spoken: false };
   let approvals = []; // bekleyen is modu onaylari
   const announced = new Set();
@@ -46,6 +100,7 @@ export function initBridge({ $, api, log, speak, refreshPanels }) {
       const short = a.detail.length > 80 ? `${a.detail.slice(0, 80)}…` : a.detail;
       speak(`Claude izin istiyor: ${a.summary}. ${short}. ${a.tier === 'hepsor' ? 'Ekrandaki onay düğmesine bas.' : 'Onaylıyor musun?'}`);
       refreshPanels();
+      maybeOverlay(true);
     }
   }
 
@@ -95,6 +150,7 @@ export function initBridge({ $, api, log, speak, refreshPanels }) {
     notify();
     refreshPanels();
     timer = setTimeout(tick, 300);
+    maybeOverlay();
   }
 
   async function ask(text, fresh = false) {
@@ -120,6 +176,7 @@ export function initBridge({ $, api, log, speak, refreshPanels }) {
 
   /** Nerv cevabindaki {type:'bridge'} eylemi. */
   function onAction(a) {
+    if (a.overlay) { maybeOverlay(true); return; }
     if (a.id) follow(a.id);
     else { if (a.stop) { live.status = 'cancelled'; stopPolling(); } status = null; refreshPanels(); }
   }
@@ -139,6 +196,16 @@ export function initBridge({ $, api, log, speak, refreshPanels }) {
       ...(s.settings.mode ? [el('span', 'pill ok', 'Köprü modu')] : []),
       ...(s.work ? [el('span', s.workLocal ? 'pill warn' : 'pill bad', s.workLocal ? 'İŞ MODU' : 'İş modu: makinede kapalı')] : []),
     );
+    // Claude'un son calismada gordugu araclar: eksik komut araci gibi sorunlar hemen gorunsun
+    const toolsBox = el('div', 'br-tools');
+    if (s.tools?.list) {
+      const shell = s.tools.list.filter((t) => t === 'Bash' || t === 'PowerShell');
+      if (s.tools.warning) toolsBox.append(el('div', 'br-warn', `⚠ ${s.tools.warning}`));
+      const d = el('details', 'note');
+      d.append(el('summary', '', `Claude'un araçları (${s.tools.list.length})${s.tools.work ? ` · komut: ${shell.join(', ') || 'YOK'}` : ''}`), el('div', '', s.tools.list.join(', ')));
+      toolsBox.append(d);
+    }
+    if (s.work && s.gitBash === false) toolsBox.append(el('div', 'note', 'Sunucuda Git for Windows yok: Claude komutları PowerShell ile çalıştırır.'));
     // Bekleyen onaylar: tam olarak ne yapilacagi (komutun kendisi, hedef yol)
     const apBox = el('div', 'br-approvals');
     const renderApprovals = () => {
@@ -209,7 +276,7 @@ Onaylıyor musun?`)) decide(a.id, true).catch((e) => log('err', e.message)); });
     const ul = el('ul', 'plain');
     for (const e of s.audit || []) ul.append(el('li', e.karar === 'ret' || e.ok === false ? 'bad' : '', `${(e.t || '').slice(11, 19)} ${e.olay}${e.tool ? ` ${e.tool}` : ''}${e.kademe ? ` [${e.kademe}]` : ''}${e.karar ? ` → ${e.karar}` : ''}${e.via ? ` (${e.via})` : ''} ${e.detail || ''}`));
     audit.append(ul);
-    body.replaceChildren(head, apBox, meta, out, form, hist, ...(s.work || (s.audit || []).length ? [audit] : []), el('p', 'note', `Claude aboneliğinle çalışır; Nerv'in aylık bütçesinden düşmez.${s.session ? ' Konuşma sürüyor.' : ''}`));
+    body.replaceChildren(head, toolsBox, apBox, meta, out, form, hist, ...(s.work || (s.audit || []).length ? [audit] : []), el('p', 'note', `Claude aboneliğinle çalışır; Nerv'in aylık bütçesinden düşmez.${s.session ? ' Konuşma sürüyor.' : ''}`));
     return () => { listeners.delete(render); listeners.delete(renderApprovals); };
   }
 
@@ -240,7 +307,7 @@ Onaylıyor musun?`)) decide(a.id, true).catch((e) => log('err', e.message)); });
   }, 3000);
 
   return {
-    panel, onAction, ask, cancel, showSettings,
+    panel, onAction, ask, cancel, showSettings, openOverlay, closeOverlay,
     busy: () => !!timer,
     /** "Her seferinde sor" onayi bekleniyor mu (sesli onay icin konusmaci dogrulamasi gerekir) */
     needsVoiceCheck: () => approvals.some((a) => a.tier === 'hepsor'),

@@ -59,6 +59,8 @@ export async function bridgeStatus(store) {
     history: [...(hist || [])].reverse(),
     work: !!pc?.workMode,
     workLocal: !!pc?.bridge?.work,
+    gitBash: typeof pc?.bridge?.gitBash === 'boolean' ? pc.bridge.gitBash : null,
+    tools: (await store.get('bridge:tools')) || null,
     approvals: await pendingApprovals(store),
     audit: ((await store.get('bridge:audit')) || []).slice(-40).reverse(),
   };
@@ -105,6 +107,11 @@ export async function bridgePart(store, body = {}, devId = null) {
   const next = { ...job, status: 'running', lastAt: Date.now(), seq: Number.isFinite(seq) ? seq : job.seq + 1 };
   next.text = (job.text + String(body.text || '')).slice(0, MAX_TEXT);
   if (Array.isArray(body.audit) && body.audit.length) await addAudit(store, body.audit.slice(0, 50).map((e) => cleanAudit(e, job.id)));
+  // Claude'un o calismada gordugu araclar (bir kez, ilk parcayla gelir)
+  if (Array.isArray(body.tools)) {
+    const list = body.tools.slice(0, 60).map((t) => String(t).replace(/[^\w:.-]/g, '').slice(0, 60)).filter(Boolean);
+    await store.set('bridge:tools', { at: Date.now(), job: job.id, work: !!job.work, list, warning: body.toolsWarning ? String(body.toolsWarning).slice(0, 300) : null });
+  }
   if (typeof body.session === 'string' && /^[A-Za-z0-9][\w-]{7,79}$/.test(body.session)) await store.set('bridge:session', body.session);
   if (body.done) {
     await finish(store, next, { ok: !!body.ok, error: body.ok ? null : String(body.error || 'Claude cevap veremedi.').slice(0, 300), cost: typeof body.cost === 'number' ? body.cost : null, denials: Number(body.denials) || 0 });
@@ -146,7 +153,7 @@ export async function newTopic(store) {
 /** Yardimcinin acilista bildirdigi kopru bilgisi (klasor adi, hazir mi). */
 export function helloInfo(body = {}) {
   const b = body.bridge || {};
-  return { ready: !!b.ready, dir: b.dir ? String(b.dir).slice(0, 80) : null, work: b.work === true, workDirs: Array.isArray(b.workDirs) ? b.workDirs.slice(0, 5).map((d) => String(d).slice(0, 80)) : [] };
+  return { ready: !!b.ready, dir: b.dir ? String(b.dir).slice(0, 80) : null, work: b.work === true, workDirs: Array.isArray(b.workDirs) ? b.workDirs.slice(0, 5).map((d) => String(d).slice(0, 80)) : [], ...(typeof b.gitBash === 'boolean' ? { gitBash: b.gitBash } : {}), ...(b.platform ? { platform: String(b.platform).slice(0, 10) } : {}) };
 }
 
 // ---- Sesli komutlar ----------------------------------------------------------
@@ -158,6 +165,7 @@ const FWD_RE = new RegExp(String.raw`(?:^|[^\p{L}])(?:bunu|şunu|onu|bu\s+soruyu
 const CONT_RE = new RegExp(String.raw`(?:^|[^\p{L}])${CL}\s+ile\s+devam(?:\s+et)?(?=$|[^\p{L}])`, 'iu');
 const NEW_RE = /(?:^|[^\p{L}])yeni\s+konu(?=$|[^\p{L}])/iu;
 const MODE_RE = /k[öo]pr[üu]\s+mod(?:u|unu)?\s+(a[çc]|kapat)/iu;
+const PANEL_RE = /(?:k[öo]pr[üu]|claude|klod|clode)\S*\s+(?:k[öo]pr[üu]s[üu]n?[üu]?\s+)?panel\S*\s+(?:a[çc]|g[öo]ster|getir)/iu;
 const STOP_RE = /^\s*(?:n[eö]r[vf]\W*)?(?:dur|durdur|sus|iptal|yeter|tamam\s+yeter)\W*$/iu;
 const MENTION_RE = new RegExp(String.raw`(?:^|[^\p{L}])${CL}`, 'iu');
 const WAKE_RE = /^\s*(?:hey\s+)?n[eö]r[vf]\w*\W*/iu;
@@ -171,6 +179,7 @@ const clean = (s) => String(s || '').replace(/^[\s:,.;-]+|[\s:,;-]+$/g, '').trim
 export function bridgeIntent(text, { mode = false, running = false } = {}) {
   const t = String(text || '').replace(WAKE_RE, '').trim();
   if (!t) return null;
+  if (PANEL_RE.test(t)) return { op: 'panel' };
   const m = t.match(MODE_RE);
   if (m) return { op: 'mode', on: /a[çc]/i.test(m[1]) };
   if (running && STOP_RE.test(t)) return { op: 'stop' };

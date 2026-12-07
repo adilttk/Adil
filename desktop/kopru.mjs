@@ -21,11 +21,20 @@ import { classify, rememberedAllows } from './izin.mjs';
 export const BRIDGE_TIMEOUT_MS = 180_000;
 export const MAX_PROMPT = 20_000;
 const SAFE_TOOLS = ['Read', 'Grep', 'Glob'];
-const BLOCKED_TOOLS = ['Bash', 'Edit', 'Write', 'MultiEdit', 'NotebookEdit', 'WebFetch', 'Task', 'mcp__*'];
+const BLOCKED_TOOLS = ['Bash', 'PowerShell', 'Monitor', 'Edit', 'Write', 'MultiEdit', 'NotebookEdit', 'WebFetch', 'Task', 'mcp__*'];
 /** Cocuk surece aktarilmayan degiskenler: bunlar varsa claude abonelik yerine API ile ucretlendirir. */
 const STRIP_ENV = /^(ANTHROPIC_API_KEY|ANTHROPIC_AUTH_TOKEN|ANTHROPIC_BASE_URL|CLAUDE_CODE_USE_BEDROCK|CLAUDE_CODE_USE_VERTEX|CLAUDE_CODE_USE_FOUNDRY|NERV_.*)$/i;
 export const WORK_TIMEOUT_MS = 20 * 60_000;
 const WORK_TOOLS = ['Read', 'Grep', 'Glob', 'Edit', 'Write', 'Bash', 'WebSearch', 'WebFetch', 'TodoWrite'];
+/**
+ * Is modu araclari. Windows'ta Claude Code komutlari Git Bash varsa "Bash", yoksa "PowerShell" aracıyla calistirir
+ * (https://code.claude.com/docs/en/setup). --tools listesinde PowerShell olmazsa Git Bash'siz sunucuda
+ * modelin hic komut araci olmaz; bu yuzden Windows'ta ikisi de listelenir. Karari yine izin kapisi verir.
+ */
+export const workTools = (platform = process.platform) => (platform === 'win32' ? [...WORK_TOOLS, 'PowerShell'] : WORK_TOOLS);
+export const SHELL_TOOLS = ['Bash', 'PowerShell'];
+/** Is modu ek ayari: komut araclari her zaman sorulur (yerlesik salt okunur komut istisnasi da dahil). */
+export const workSettings = (platform = process.platform) => ({ permissions: { ask: platform === 'win32' ? [...SHELL_TOOLS] : ['Bash'] } });
 export const IZIN_TOOL = 'mcp__nervizin__onay';
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 
@@ -34,20 +43,24 @@ const HERE = path.dirname(fileURLToPath(import.meta.url));
  * --permission-prompt-tool ile Nerv izin kapisina gider (izin-mcp.mjs -> yardimci -> kurallar / Adil).
  * Onceden izin verilen arac yok (--allowedTools bos); --dangerously-skip-permissions YOK.
  */
-export function claudeWorkArgs({ prompt, resume = null, memory = '', workDirs = [], mcpConfig, maxTurns = 40 } = {}) {
+export function claudeWorkArgs({ prompt, resume = null, memory = '', workDirs = [], mcpConfig, maxTurns = 40, platform = process.platform } = {}) {
   const q = String(prompt || '').trim().slice(0, MAX_PROMPT);
   if (!q) throw new Error('Soru boş.');
   if (!mcpConfig) throw new Error('İzin kapısı ayarı eksik.');
   const args = [
     '-p', q,
     '--output-format', 'stream-json', '--verbose', '--include-partial-messages',
-    '--tools', WORK_TOOLS.join(','),
+    '--tools', workTools(platform).join(','),
     '--disallowedTools', 'Task,NotebookEdit',
     '--permission-mode', 'default',
     '--permission-prompt-tool', IZIN_TOOL,
     '--mcp-config', JSON.stringify(mcpConfig),
     '--strict-mcp-config',
     '--setting-sources', 'user',
+    // Claude Code yerlesik "salt okunur" komutlari (ls, cat, git status...) hic sormadan calistirir; bu liste
+    // ayarla kapatilamaz, yalnizca "ask" kurali sordurur (https://code.claude.com/docs/en/permissions).
+    // Bu yuzden her komut araci cagrisi "ask" ile izin kapisina gelir; karari Nerv'in siniflandiricisi verir.
+    '--settings', JSON.stringify(workSettings(platform)),
     '--max-turns', String(maxTurns),
   ];
   for (const d of workDirs.slice(1)) args.push('--add-dir', d);
@@ -117,8 +130,26 @@ export function claudeArgs({ prompt, resume = null, memory = '', web = false, ma
   return args;
 }
 
-export function childEnv(env = process.env) {
-  return Object.fromEntries(Object.entries(env).filter(([k]) => !STRIP_ENV.test(k)));
+export function childEnv(env = process.env, { work = false, platform = process.platform } = {}) {
+  const out = Object.fromEntries(Object.entries(env).filter(([k]) => !STRIP_ENV.test(k)));
+  // Is modunda Windows'ta PowerShell araci acik olsun (Git Bash varken de); salt okunur modda --tools zaten disarida birakir
+  if (work && platform === 'win32') out.CLAUDE_CODE_USE_POWERSHELL_TOOL = '1';
+  return out;
+}
+
+/** Windows'ta Git Bash var mi (Claude Code'un Bash araci icin). Yoksa komutlar PowerShell aracıyla calisir. */
+export function gitBashPath({ env = process.env, exists = fs.existsSync, platform = process.platform } = {}) {
+  if (platform !== 'win32') return 'yok-gerekmez';
+  const c = [env.CLAUDE_CODE_GIT_BASH_PATH, env.ProgramFiles && path.join(env.ProgramFiles, 'Git', 'bin', 'bash.exe'), env['ProgramFiles(x86)'] && path.join(env['ProgramFiles(x86)'], 'Git', 'bin', 'bash.exe'), env.LOCALAPPDATA && path.join(env.LOCALAPPDATA, 'Programs', 'Git', 'bin', 'bash.exe')].filter(Boolean);
+  return c.find((p) => exists(p)) || null;
+}
+
+/** Claude'un o calismada gordugu araclara bakar; is modunda komut araci yoksa acik uyari. */
+export function toolsWarning(tools, work) {
+  if (!Array.isArray(tools)) return null;
+  if (work && !tools.some((t) => SHELL_TOOLS.includes(t))) return "Claude'un komut aracı yok (ne Bash ne PowerShell). Yardımcıyı güncelle; sorun sürerse sunucuya Git for Windows kur (KOPRU-KURULUM.md).";
+  if (!work && tools.some((t) => SHELL_TOOLS.includes(t) || t === 'Edit' || t === 'Write')) return 'Salt okunur modda yazma/komut aracı görünüyor; köprüyü durdur ve bildir.';
+  return null;
 }
 
 /** claude programini bulur. Kabuk kullanmadan calistirilabilecek bicimde doner: {cmd, pre}. */
@@ -149,11 +180,17 @@ export function findClaude(cfg = {}, { env = process.env, exists = fs.existsSync
 export function streamParser() {
   let buf = '';
   let partial = false;
-  const out = { session: null, text: '', result: null, error: null, cost: null, denials: 0, audit: [] };
+  const out = { session: null, text: '', result: null, error: null, cost: null, denials: 0, audit: [], tools: null };
   function line(l) {
     let e;
     try { e = JSON.parse(l); } catch { return ''; }
     if (e.session_id) out.session = e.session_id;
+    // Ilk "system/init" olayi o calismada modele sunulan araclari soyler
+    if (e.type === 'system' && e.subtype === 'init' && Array.isArray(e.tools) && !out.tools) {
+      out.tools = e.tools.map((t) => String(t).slice(0, 60)).filter((t) => !t.startsWith('mcp__') || t === IZIN_TOOL).slice(0, 60);
+      out.audit.push({ olay: 'araclar', detail: out.tools.join(', ').slice(0, 300) });
+      return '';
+    }
     // Arac cagrilari ve sonuclari gunluge (is modunda her cagri kayda gecer)
     if (e.type === 'assistant' || e.type === 'user') {
       for (const b of e.message?.content || []) {
@@ -291,6 +328,8 @@ export function createBridge({ cfg, log, spawnFn = spawn, now = Date.now, timeou
       let chain = Promise.resolve();
       let lastSent = 0;
       let gate = null;
+      let toolsSent = false;
+      const work = action.mode === 'is';
       // Parcalar sirayla gider (biri bitmeden digeri yola cikmaz); bos parca yalnizca 2 sn'de bir (yasiyorum sinyali)
       const flush = (final = null) => {
         chain = chain.then(async () => {
@@ -299,13 +338,18 @@ export function createBridge({ cfg, log, spawnFn = spawn, now = Date.now, timeou
           const text = pending;
           pending = '';
           lastSent = now();
-          const r = await send({ id, seq: seq++, text, session: parser.out.session, ...(events.length ? { audit: events } : {}), ...(final || {}) }).catch(() => null);
+          const tools = parser.out.tools && !toolsSent ? parser.out.tools : null;
+          if (tools) {
+            toolsSent = true;
+            const warn = toolsWarning(tools, work);
+            log({ olay: 'claude-araclari', id, araclar: tools.join(','), ...(warn ? { uyari: warn } : {}) });
+          }
+          const r = await send({ id, seq: seq++, text, session: parser.out.session, ...(events.length ? { audit: events } : {}), ...(tools ? { tools, toolsWarning: toolsWarning(tools, work) } : {}), ...(final || {}) }).catch(() => null);
           if (r?.cancel && !final) { job.cancelled = true; kill(job.child); }
         });
         return chain;
       };
       try {
-        const work = action.mode === 'is';
         let args;
         let cwd;
         let limit = timeoutMs;
@@ -327,8 +371,8 @@ export function createBridge({ cfg, log, spawnFn = spawn, now = Date.now, timeou
         }
         const exe = findClaude(cfg);
         args = [...exe.pre, ...args];
-        log({ olay: 'kopru-basladi', id, mod: work ? 'iş' : 'salt okunur', yeni: !action.resume, soru: String(action.prompt || '').slice(0, 300) });
-        const child = spawnFn(exe.cmd, args, { cwd, env: childEnv(), windowsHide: true, shell: false, stdio: ['ignore', 'pipe', 'pipe'] });
+        log({ olay: 'kopru-basladi', id, mod: work ? 'iş' : 'salt okunur', yeni: !action.resume, soru: String(action.prompt || '').slice(0, 80) });
+        const child = spawnFn(exe.cmd, args, { cwd, env: childEnv(process.env, { work }), windowsHide: true, shell: false, stdio: ['ignore', 'pipe', 'pipe'] });
         job.child = child;
         child.stdout.setEncoding('utf8');
         child.stderr.setEncoding('utf8');

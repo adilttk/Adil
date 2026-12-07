@@ -6,7 +6,7 @@ import path from 'node:path';
 import { pbkdf2Sync } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { classify, classifyCommand, rememberedAllows, splitCommand } from '../desktop/izin.mjs';
-import { createBridge, claudeWorkArgs, checkWorkDirs, userSettingsProblem, IZIN_TOOL } from '../desktop/kopru.mjs';
+import { createBridge, claudeWorkArgs, checkWorkDirs, userSettingsProblem, IZIN_TOOL, claudeArgs, childEnv, toolsWarning, gitBashPath, workTools } from '../desktop/kopru.mjs';
 import { handle } from '../brain/core.mjs';
 
 const FAKE = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures', 'fake-claude.mjs');
@@ -279,4 +279,77 @@ test('sunucu: zaman asiminda ret, "dur" bekleyen onaylari reddeder', async () =>
   assert.equal((await s.j('/api/pc/approval?id=z2', { device: key })).status, 'deny');
   const audit = (await s.j('/api/bridge')).audit;
   assert.ok(audit.some((e) => e.olay === 'onay' && e.via === 'durduruldu'));
+});
+
+test('Windows komut araci: PowerShell is modunda listede, salt okunurda yasak', () => {
+  const mcp = { mcpServers: { nervizin: { command: 'node', args: ['x'] } } };
+  const tw = (p) => { const a = claudeWorkArgs({ prompt: 'x', workDirs: ['C:\\Is'], mcpConfig: mcp, platform: p }); return a[a.indexOf('--tools') + 1].split(','); };
+  assert.ok(tw('win32').includes('PowerShell') && tw('win32').includes('Bash'));
+  assert.ok(!tw('linux').includes('PowerShell') && tw('linux').includes('Bash'));
+  assert.deepEqual(workTools('win32'), tw('win32'));
+  // yerlesik salt okunur komutlar (node --version, ls...) da sorulsun: komut araclari "ask" kuralinda
+  const sw = (p) => { const a = claudeWorkArgs({ prompt: 'x', workDirs: ['C:\\Is'], mcpConfig: mcp, platform: p }); return JSON.parse(a[a.indexOf('--settings') + 1]); };
+  assert.deepEqual(sw('win32').permissions.ask, ['Bash', 'PowerShell']);
+  assert.deepEqual(sw('linux').permissions.ask, ['Bash']);
+  assert.ok(!('allow' in sw('win32').permissions));
+  const ro = claudeArgs({ prompt: 'x' });
+  assert.ok(ro[ro.indexOf('--disallowedTools') + 1].split(',').includes('PowerShell'));
+  assert.ok(!ro[ro.indexOf('--tools') + 1].split(',').includes('PowerShell'));
+  assert.equal(childEnv({ A: '1' }, { work: true, platform: 'win32' }).CLAUDE_CODE_USE_POWERSHELL_TOOL, '1');
+  assert.equal(childEnv({ A: '1' }, { work: false, platform: 'win32' }).CLAUDE_CODE_USE_POWERSHELL_TOOL, undefined);
+  // komut araci yoksa acik uyari
+  assert.match(toolsWarning(['Read', 'Edit', 'Write', IZIN_TOOL], true), /komut aracı yok/);
+  assert.equal(toolsWarning(['Read', 'Write', 'PowerShell'], true), null);
+  assert.match(toolsWarning(['Read', 'Bash'], false), /Salt okunur/);
+  // Git Bash algilama
+  assert.equal(gitBashPath({ platform: 'win32', env: { ProgramFiles: 'C:\\PF' }, exists: () => false }), null);
+  assert.match(gitBashPath({ platform: 'win32', env: { ProgramFiles: 'C:\\PF' }, exists: (p) => /bash\.exe$/.test(p) }), /Git.bin.bash\.exe$/);
+});
+
+test('PowerShell komutlari siniflandirilir', () => {
+  const t = (c) => classify('PowerShell', { command: c }, { workDirs: ['C:\\Is'] }).tier;
+  assert.equal(t('node --version'), 'sor');
+  assert.equal(t('Get-ChildItem | Format-Table'), 'sor');
+  for (const c of ['Remove-Item C:\\Is\\a.txt', 'del a.txt', 'rd /s x', 'Format-Volume -DriveLetter D', 'Clear-Disk 1', 'Stop-Process -Name x', 'Stop-Service w', 'reg add HKLM\\x', 'sc stop w', 'net user x /add', 'Set-Acl x', 'Invoke-Command -ScriptBlock {x}', 'Start-Process x -Verb RunAs']) assert.equal(t(c), 'hepsor', c);
+  for (const c of ['Set-MpPreference -DisableRealtimeMonitoring $true', 'netsh advfirewall set allprofiles state off']) assert.equal(t(c), 'yasak', c);
+});
+
+test('sahte claude (Git Bash yok): is modunda komut araci PowerShell olarak gelir, liste Nerv\'e gider', { skip: process.platform !== 'win32' && 'yalnizca Windows' }, async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'nerv-ps-'));
+  process.env.FAKE_NO_GIT_BASH = '1';
+  const parts = [];
+  const logs = [];
+  try {
+    const br = createBridge({ cfg: { claudePath: FAKE, workMode: true, workDirs: [dir] }, log: (e) => logs.push(e), approvals: { request: async () => ({ ok: true }), status: async () => ({ status: 'deny' }) }, helperDir: dir + 'x', settingsCheck: () => null, dirCheck: (d) => d });
+    await br.run({ id: 'ps1', mode: 'is', prompt: 'node --version çalıştır', rules: [] }, async (p) => { parts.push(p); return {}; });
+    const withTools = parts.find((p) => p.tools);
+    assert.ok(withTools.tools.includes('PowerShell'), 'PowerShell araci modele sunulur');
+    assert.ok(!withTools.tools.includes('Bash'));
+    assert.ok(withTools.tools.includes(IZIN_TOOL));
+    assert.equal(withTools.toolsWarning, null);
+    assert.equal(parts.filter((p) => p.tools).length, 1, 'liste bir kez gider');
+    assert.ok(logs.some((e) => e.olay === 'claude-araclari' && /PowerShell/.test(e.araclar)));
+    const start = logs.find((e) => e.olay === 'kopru-basladi');
+    assert.ok(start.soru.length <= 80);
+    // salt okunur: komut araci yok, uyari yok
+    const p2 = [];
+    const br2 = createBridge({ cfg: { claudePath: FAKE, bridgeDir: dir }, log: () => {} });
+    await br2.run({ id: 'ro1', prompt: 'x' }, async (p) => { p2.push(p); return {}; });
+    const t2 = p2.find((p) => p.tools);
+    assert.deepEqual(t2.tools, ['Read', 'Grep', 'Glob']);
+    assert.equal(t2.toolsWarning, null);
+  } finally {
+    delete process.env.FAKE_NO_GIT_BASH;
+  }
+});
+
+test('sunucu: Claude araclari ve Git Bash durumu panele gelir', async () => {
+  const s = setup();
+  const { key, job } = await workJob(s);
+  await s.call('/api/pc/hello', { method: 'POST', device: key, body: { bridge: { dir: 'Isler', ready: true, work: true, gitBash: false, platform: 'win32' } } });
+  await s.j('/api/pc/bridge', { method: 'POST', device: key, body: { id: job.id, seq: 0, text: '', tools: ['Read', 'Write', 'PowerShell', 'bozuk<script>'], toolsWarning: null } });
+  const st = await s.j('/api/bridge');
+  assert.deepEqual(st.tools.list, ['Read', 'Write', 'PowerShell', 'bozukscript']);
+  assert.equal(st.tools.work, true);
+  assert.equal(st.gitBash, false);
 });

@@ -91,7 +91,9 @@ Ayarlar › Claude köprüsü › **Yeni konuya hafıza özeti ekle** varsayıla
 
 Kurulum makineden bağımsızdır: kullanıcı adı ya da yol sabit değildir. Her yol `%LOCALAPPDATA%` ve `%USERPROFILE%`'dan gelir.
 
-1. Sunucuda Node.js LTS ve Claude Code'u kur. Claude Code'a bir kez giriş yap (yukarıdaki 2. ve 3. adım).
+1. Sunucuda Node.js LTS, **Git for Windows** (https://git-scm.com/download/win, varsayılan seçeneklerle) ve Claude Code'u kur. Claude Code'a bir kez giriş yap (yukarıdaki 2. ve 3. adım).
+   - Git for Windows, Claude Code'un **Bash** komut aracı için gerekir. Yoksa Claude komutları **PowerShell** aracıyla çalıştırır; yardımcı açılışta bunu günlüğe yazar ve Nerv panelinde "Sunucuda Git for Windows yok" der.
+   - Git farklı bir yere kuruluysa Claude Code'un `settings.json` dosyasında `env` altına `CLAUDE_CODE_GIT_BASH_PATH` ile `bash.exe` yolunu yaz.
 2. Nerv › Ayarlar › Bilgisayar yardımcısı bölümünde makine adına "Bulut sunucu" yaz ve **Cihaz anahtarı oluştur**'a bas.
    Her makinenin anahtarı ayrıdır. Aynı adla yeniden oluşturursan yalnızca o makinenin eski anahtarı geçersiz olur.
 3. `desktop` klasörünü sunucuya kopyala. `kur.bat`'ı çalıştır, anahtarı yapıştır, köprü klasörünü seç.
@@ -102,6 +104,9 @@ Sunucu için notlar:
 - Bellek kullanımı düşüktür. Boştayken yalnızca yardımcı çalışır. Claude süreci soru gelince açılır, cevap bitince kapanır. Aynı anda en çok bir tane çalışır.
 - Yardımcı kullanıcı oturumu açıldığında başlar (Başlangıç klasöründeki kısayol). Sunucu yeniden başlayınca oturum açılmazsa yardımcı da çalışmaz; otomatik oturum açma ya da zamanlanmış görev sonraki adımdır.
 - Pencere taşıma, ses ve medya tuşları masaüstü oturumu ister. Uzak masaüstü kapalıyken bunlar çalışmayabilir. Claude köprüsü masaüstü istemez.
+- **Mikrofon:** Nerv sayfasını Uzak Masaüstü (RDP) oturumunun *içinde* açarsan mikrofon duyulmaz (RDP'de ses kaydı yönlendirmesi kapalıyken). Nerv sayfasını kendi bilgisayarında ya da telefonunda aç; işi sunucudaki yardımcı yapar.
+- **Günlüğü okumak:** `Get-Content -Encoding UTF8 "$env:LOCALAPPDATA\NervPC\nerv-pc.log" -Tail 50`. Yeni günlük dosyaları BOM'lu UTF-8 başlar; eski dosyada Türkçe harfler bozuk görünürse bu komutu kullan. Günlükte sorunun yalnızca ilk 80 karakteri tutulur.
+- **Girdi temizliği:** Kurulumda yazdığın klasör, anahtar ve makine adındaki baştaki/sondaki boşluk, tırnak, virgül ve noktalı virgül atılır (`C:\Isler,` → `C:\Isler`). Klasör yoksa oluşturmayı sorar, yol geçersizse yeniden sorar. Daha önce bozuk kaydedilmiş yol, yardımcı açılırken düzeltilir.
 
 ## Denenmeyenler
 
@@ -132,9 +137,13 @@ Komut çalıştırma gibi işler Nerv ekranında **senin onayına** gelir.
 | Kademe | Ne | Nasıl |
 |---|---|---|
 | **Otomatik** | Okuma ve arama, web araması, sorgusuz web sayfası okuma, çalışma klasörlerinde yeni dosya ve düzenleme | Sormadan yapılır, günlüğe yazılır |
-| **Sor (hatırlanabilir)** | Tanınan komutlar (npm, git status, python, dotnet...), paket kurma, çalışma klasörü dışına yeni dosya ya da düzenleme, klasör dışından okuma, parametreli web adresi | Ekranda düğme ya da sesle "evet". **Bunu hep yap** / "evet, hep yap" derse o kalıp (ör. `Bash(npm test)`) o makinede izin listesine girer. Liste Ayarlar'da görünür ve silinebilir. |
+| **Sor (hatırlanabilir)** | Tanınan komutlar (npm, git status, python, dotnet, `node --version` gibi salt okunur komutlar dahil), paket kurma, çalışma klasörü dışına yeni dosya ya da düzenleme, klasör dışından okuma, parametreli web adresi | Ekranda düğme ya da sesle "evet". **Bunu hep yap** / "evet, hep yap" derse o kalıp (ör. `Bash(npm test)`) o makinede izin listesine girer. Liste Ayarlar'da görünür ve silinebilir. |
 | **Her seferinde sor** | Silme, taşıma, yeniden adlandırma, var olan dosyanın üzerine yazma; disk, format, kayıt defteri, servis, güvenlik duvarı, kullanıcı işlemleri; ödeme, sipariş; e-posta ve dışarıya dosya ya da veri gönderme; git push, yayınlama, deploy; kimlik bilgisi; gizli veya dolaylı komut (`iex`, `-EncodedCommand`, `$(...)`); **tanınmayan her komut ve araç** | **Hatırlanmaz.** Yalnızca ekrandaki **Onayla** düğmesi (ek onay penceresiyle) ya da kayıtlı ses profilinle eşleşen sesli "onaylıyorum". Ses profili yoksa yalnızca düğme. Yazılı sohbetle onaylanmaz. |
 | **Yasak** | Güvenlik yazılımını ya da güvenlik duvarını kapatma; yardımcının kendi dosyaları ve günlüğü (`NervPC`); Claude'un izin ve ayar dosyaları (`.claude`, `.mcp.json`, `--dangerously...`); SSH, bulut ve git kimlik dosyaları; yedek ve önyükleme silme; alt ajan (Task) ve başka MCP araçları | Hiç yapılmaz, sorulmaz |
+
+Claude Code bazı salt okunur komutları (`ls`, `cat`, `git status`...) normalde hiç sormadan çalıştırır ve bu liste ayarla kapatılamaz. Nerv iş modunda Claude'a `--settings` ile `permissions.ask: ["Bash","PowerShell"]` verir: böylece **her komut** izin kapısına gelir ve kademeyi Nerv belirler. Komutlar için otomatik kademe yoktur.
+
+Windows'ta PowerShell komutları da aynı kurallarla sınıflandırılır: `Remove-*`, `Stop-*`, `Clear-*`, `Uninstall-*`, `Disable-*`, `Format-Volume`, `Clear-Disk`, `Set-Acl`, `Invoke-Command`, `Start-Process`, `del`, `rd`, `reg`, `sc`, `net`, `taskkill` her seferinde sorulur; `Set-MpPreference` ve güvenlik duvarını kapatma yasaktır.
 
 Birden çok parçalı komutta (`a && b`) en sıkı parçanın kademesi geçerlidir. Böyle bir komut tek bir kuralla hatırlanmaz.
 
@@ -198,6 +207,7 @@ Sırayla dene; her birinde ne olduğunu gör:
   - İzin aracının aldığı alanlar. Nerv `tool_name` ve `input` bekler, `tool_input` da kabul eder.
   - Döndürmesi gereken biçim. Nerv metin olarak `{"behavior":"allow","updatedInput":...}` ya da `{"behavior":"deny","message":...}` döndürür.
   - Bu çağrıdaki zaman sınırı.
-- `default` izin modunda Claude Code bazı salt okunur komutları ve çalışma klasöründeki okumaları kendi izinli sayabilir. Bunlar izin kapısına hiç gelmeyebilir. Okuma olduğu için bu kabul edildi.
-- Araç adları `--tools` listesinde: `Read,Grep,Glob,Edit,Write,Bash,WebSearch,WebFetch,TodoWrite`. Windows'ta Claude Code'un ayrı bir PowerShell aracı varsa listede yok, o yüzden kullanılamaz.
+- Çalışma klasöründeki okumaları Claude Code kendi izinli sayabilir; bunlar izin kapısına gelmeyebilir. Okuma olduğu için kabul edildi. Komutlar ise `ask` kuralıyla her zaman kapıya gelir.
+- `--settings` ile verilen `ask` kuralının `--setting-sources user` ile birlikte yüklendiği belgeden kesin doğrulanmadı. Sunucuda "node --version" denendiğinde kart çıkmazsa bunu bildir.
+- Araç adları `--tools` listesinde: `Read,Grep,Glob,Edit,Write,Bash,WebSearch,WebFetch,TodoWrite`, Windows'ta ayrıca `PowerShell`. Claude'un o çalışmada gördüğü araçlar panelde **Claude'un araçları** satırında ve günlükte `claude-araclari` olayında görünür; iş modunda komut aracı yoksa Nerv açık uyarı verir.
 - İlk gerçek denemede, Claude kurulduktan sonra bak: deneme 1 sorulmadan yapılmalı, deneme 3 kart çıkarmalı. Kart çıkmadan silme olursa iş modunu hemen kapat ve bana haber ver.

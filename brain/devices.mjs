@@ -59,7 +59,7 @@ export async function deviceFromRequest(store, req) {
 
 /** Yeni anahtar uretir. Ayni adli makine varsa onun anahtari yenilenir (eskisi gecersiz olur). */
 export async function pairDevice(store, name) {
-  const n = String(name || '').trim().slice(0, 40) || 'Bilgisayar';
+  const n = String(name || '').replace(/^[\s"'“”‘’`,;]+|[\s"'“”‘’`,;]+$/g, '').slice(0, 40) || 'Bilgisayar';
   const list = await devices(store);
   const key = randomBytes(24).toString('base64url');
   const same = list.find((d) => d.name.toLocaleLowerCase('tr') === n.toLocaleLowerCase('tr'));

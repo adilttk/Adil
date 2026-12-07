@@ -194,3 +194,11 @@ body.compact .hud-top #hud-clock { display: none; }
 .pcwork { flex-basis: 100%; padding-left: 22px; font-size: 13px; }
 .pcwork input { width: auto; padding: 6px; }
 .pill.warn { color: var(--warn); border-color: var(--warn); }
+/* Claude koprusu katmani: hicbir panel kopru degilken (telefon dahil) cevap ve onaylar burada */
+.br-overlay { position: fixed; z-index: 50; top: 6vh; left: 50%; transform: translateX(-50%); width: min(720px, 94vw); max-height: 86vh; display: flex; flex-direction: column; background: var(--bg2); border: 1px solid var(--line2); box-shadow: 0 10px 40px rgba(0, 0, 0, .6); }
+.br-ov-top { display: flex; justify-content: space-between; align-items: center; padding: 8px 12px; border-bottom: 1px solid var(--line); }
+.br-ov-x { width: auto; padding: 4px 10px; }
+.br-ov-body { overflow: auto; padding: 10px 12px; display: flex; flex-direction: column; gap: 6px; }
+.br-overlay .br-live { max-height: 40vh; overflow: auto; }
+.br-warn { border: 1px solid var(--bad); padding: 6px 8px; background: rgba(255, 92, 108, .1); font-size: 14px; }
+@media (max-width: 700px) { .br-overlay { top: 0; width: 100vw; max-height: 100vh; height: 100vh; } }
