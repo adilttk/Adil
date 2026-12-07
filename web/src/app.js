@@ -8,7 +8,7 @@ import { MicVAD } from '@ricky0123/vad-web';
 let ort = null;
 import { embed, cosine, meanProfile, l2norm, SAMPLE_RATE } from './speaker.js';
 import { encodeWav } from './wav.js';
-import { isOwnVoice, bargeTracker, isLowRumble, endSilenceMs, splitTracker, trimTail, END_SILENCE } from './turns.js';
+import { isOwnVoice, bargeTracker, isLowRumble, endSilenceMs, splitTracker, trimTail, END_SILENCE, SAFE_END_MS, dropWatch } from './turns.js';
 import { initPanels, slotFrom, TYPES } from './panels.js';
 import { createMouth, splitSentences } from './voice.js';
 import { initTrendyol } from './trendyol-ui.js';
@@ -57,6 +57,8 @@ const state = {
   tone: store.get('tone') !== '0', // duyunca kisa ses
   segSpeechMs: 0, // su anki parcadaki konusma suresi
   redemption: END_SILENCE.normal, // su an uygulanan bitis sessizligi
+  safe: store.get('safe') === '1', // guvenli mod: 1.0 oncesi algilama (900 ms, kirpma yok, eski yaziya cevirme)
+  listenSince: 0, // dinlemenin basladigi an (algilama bekcisi icin)
   headphones: store.get('headphones') === '1', // kulaklik modu: okurken de dinler, ~0,4 sn konusmada keser (profil gerekmez)
   noWake: store.get('noWake') === '1', // "Nerv" demeden her soz komut (varsayilan kapali)
   bargeAt: 0, // kesme olcumu: konusmanin basladigi an
@@ -409,7 +411,7 @@ async function ensureEngine() {
     startOnLoad: false,
     positiveSpeechThreshold: 0.5,
     negativeSpeechThreshold: 0.35,
-    redemptionMs: END_SILENCE[state.endPace],
+    redemptionMs: state.safe ? SAFE_END_MS : END_SILENCE[state.endPace],
     preSpeechPadMs: 300,
     minSpeechMs: 300,
     ortConfig: (o) => { ort = o; o.env.wasm.numThreads = 1; },
@@ -418,6 +420,7 @@ async function ensureEngine() {
     resumeStream: openMic,
     onSpeechStart: () => {
       state.segStart = Date.now();
+      watch.speech(state.segStart);
       splits.start();
       state.segSpeechMs = 0;
       applyEndSilence();
@@ -460,7 +463,7 @@ async function ensureEngine() {
     },
     onVADMisfire: () => {
       if (state.interrupted && !state.speaking) return resumeIfFalseAlarm();
-      if (state.mode === 'listen' && !state.speaking) setOrb('listening', listeningText());
+      if (state.mode === 'listen' && !state.speaking) dropped('Ses çok kısa, gönderilmedi');
     },
     onSpeechEnd: (audio) => {
       splits.end();
@@ -477,7 +480,7 @@ async function ensureEngine() {
 const splits = splitTracker();
 /** Bitis sessizligini konusmanin uzunluguna ve son bolunmelere gore ayarlar. */
 function applyEndSilence() {
-  const ms = endSilenceMs({ speechMs: state.segSpeechMs, splits: splits.count, base: END_SILENCE[state.endPace] });
+  const ms = state.safe ? SAFE_END_MS : endSilenceMs({ speechMs: state.segSpeechMs, splits: splits.count, base: END_SILENCE[state.endPace] });
   if (ms === state.redemption || !state.vad) return;
   state.redemption = ms;
   state.vad.setOptions?.({ redemptionMs: ms });
@@ -571,7 +574,7 @@ async function onSegment(audio) {
   // Nerv konusurken ya da hemen sonra baslayan parca Nerv'in kendi sesidir: gonderilmez
   const own = isOwnVoice({ segStart: state.segStart, speaking: state.speaking, speakingEndedAt: state.speakingEndedAt, barged: state.barged });
   state.barged = false;
-  if (own) return;
+  if (own) return dropped(state.speaking ? 'Nerv konuşurken geldi, kendi sesim sanıldı' : 'Nerv sustuktan hemen sonra geldi, yankı sanıldı');
   // Claude is modunda "her seferinde sor" onayi bekliyorsa: ses kayitli profille karsilastirilir.
   // Yalnizca esigi gecen ses "spk=1" ile gider; Nerv'in kendi sesi yukarida zaten elendi.
   if (bridge.needsVoiceCheck() && state.profile && !state.onlyMe) {
@@ -583,7 +586,7 @@ async function onSegment(audio) {
     return sendToBrain(audio, { spk });
   }
   if (!state.onlyMe || !state.profile) return sendToBrain(audio);
-  if (seconds < MIN_VERIFY_SECONDS) return setOrb('listening', listeningText());
+  if (seconds < MIN_VERIFY_SECONDS) return dropped('Ses, sesini tanımak için çok kısa ("Sadece benim sesim" açık)');
 
   await ensureSpeaker();
   const e = await embed(ort, state.speakerSession, audio);
@@ -597,6 +600,8 @@ async function onSegment(audio) {
     state.lastRejected = { e, audio, score };
     $('its-me').hidden = false;
     setOrb('other', 'Senin sesin değil, atlandı');
+    setDiag({ sent: `${clock()} senin sesin değil (benzerlik ${score.toFixed(2)})` });
+    noteDrop();
     resumeIfFalseAlarm();
     setTimeout(() => { if (state.mode === 'listen' && !state.speaking && $('orb').dataset.state === 'other') setOrb('listening', listeningText()); }, 1200);
     return;
@@ -624,7 +629,7 @@ async function sendToBrain(audio, { spk = false } = {}) {
   // end: konusmanin gercekten bittigi an (VAD bitis sessizligini bekledikten sonra haber verir)
   const lap = { detect: state.redemption, end: (state.lastEndAt || t0) - state.redemption };
   // Sondaki sessizlik gonderilmez (daha kucuk dosya, daha hizli yukleme ve yaziya cevirme)
-  const clip = trimTail(audio, SAMPLE_RATE);
+  const clip = state.safe ? audio : trimTail(audio, SAMPLE_RATE);
   lap.trimmed = Math.round(((audio.length - clip.length) / SAMPLE_RATE) * 1000);
   setTimeout(() => { if ($('orb').dataset.state === 'mine') setOrb('thinking', 'Bakıyorum...'); }, 250);
   let talk = null;
@@ -645,7 +650,7 @@ async function sendToBrain(audio, { spk = false } = {}) {
   };
   let result;
   try {
-    result = await api(`/api/hear?active=${active ? 1 : 0}&journal=${state.journal ? 1 : 0}&screens=${screenList().length}${spk ? '&spk=1' : ''}`, {
+    result = await api(`/api/hear?active=${active ? 1 : 0}&journal=${state.journal ? 1 : 0}&screens=${screenList().length}${spk ? '&spk=1' : ''}${state.safe ? '&safe=1' : ''}`, {
       method: 'POST',
       headers: { 'content-type': 'audio/wav', accept: 'application/x-ndjson' },
       body: encodeWav(clip, SAMPLE_RATE),
@@ -683,6 +688,7 @@ async function sendToBrain(audio, { spk = false } = {}) {
     if (err.status === 401) { stop(); store.del('pass'); showAuth('login'); return; }
     caption('');
     resumeIfFalseAlarm();
+    noteDrop();
     return flash(friendlyError(err));
   }
   clearTimeout(thinkTimer);
@@ -691,19 +697,21 @@ async function sendToBrain(audio, { spk = false } = {}) {
   lap.tier = result.timing?.tier || lap.tier;
   if (lap.stt === undefined) lap.stt = result.timing?.stt;
   showLap(lap);
-  setDiag({ sent: `${clock()} ${!result.text ? 'boş' : result.addressed ? 'cevaplandı' : '"Nerv" denmedi'}` });
   if (!result.text) {
     caption('');
     talk?.end();
-    if (state.interrupted) return resumeIfFalseAlarm();
-    return flash('Ses geldi ama sözleri anlaşılamadı, tekrar söyle');
+    if (state.interrupted) { setDiag({ sent: `${clock()} boş` }); return resumeIfFalseAlarm(); }
+    return dropped(result.echo ? 'Duydum ama son cevabımın yankısı sanıldı' : 'Duydum ama yazıya çevrilemedi, tekrar söyle');
   }
   if (!result.addressed) {
     talk?.end();
     log('note', result.text);
-    if (state.interrupted) return resumeIfFalseAlarm();
-    return flash('Duydum. Cevap vermem için "Nerv" diye başla');
+    if (state.interrupted) { setDiag({ sent: `${clock()} "Nerv" geçmedi` }); return resumeIfFalseAlarm(); }
+    return dropped(`Duydum ama "Nerv" geçmedi: “${result.text.slice(0, 60)}”`);
   }
+  setDiag({ sent: `${clock()} cevaplandı` });
+  watch.ok();
+  hideSafeHint();
   state.interrupted = null;
   if (!logged) log('me', result.text);
   if (result.notice) log('note', result.notice);
@@ -752,6 +760,50 @@ function flash(text) {
   setOrb('listening', text);
   setTimeout(() => { if (state.mode === 'listen' && !state.speaking && $('status').textContent === text) setOrb('listening', listeningText()); }, 4000);
 }
+
+// ---- Algilama bekcisi ve guvenli mod -------------------------------------
+// Ses parcasi neden islenmedi: durum satirinda ve Ayrintilar'da yazar. Arka arkaya 3 bos/atlanan parca
+// ya da dinlerken 20 sn hic konusma algilanmamasi guvenli modu onerir.
+const watch = dropWatch();
+
+function noteDrop() {
+  const why = watch.drop(Date.now());
+  if (why) suggestSafe(why);
+}
+
+/** Parca islenmedi: nedeni ekranda kalir (Son gonderim), durum satirinda birkac saniye gorunur. */
+function dropped(reason) {
+  setDiag({ sent: `${clock()} ${reason}` });
+  noteDrop();
+  if (state.mode === 'listen' && !state.speaking) flash(reason);
+}
+
+function suggestSafe(why) {
+  if (state.safe || !$('safe-hint')) return;
+  $('safe-hint-text').textContent = `${why} Konuşuyorsan ve seni algılamıyorsam Güvenli modu (eski algılama) dene.`;
+  $('safe-hint').hidden = false;
+}
+
+function hideSafeHint() {
+  if ($('safe-hint')) $('safe-hint').hidden = true;
+}
+
+function setSafe(on) {
+  state.safe = !!on;
+  store.set('safe', state.safe ? '1' : '0');
+  if ($('set-safe')) $('set-safe').checked = state.safe;
+  state.redemption = -1;
+  applyEndSilence();
+  hideSafeHint();
+  watch.reset(Date.now());
+  if (state.mode === 'listen' && !state.speaking) flash(state.safe ? 'Güvenli mod açık: eski algılama' : 'Güvenli mod kapalı');
+}
+
+setInterval(() => {
+  if (state.mode !== 'listen' || state.speaking || !micLive()) return;
+  const why = watch.tick(Date.now(), state.listenSince);
+  if (why) suggestSafe(why);
+}, 2000);
 
 function micLive() {
   const t = state.stream?.getAudioTracks?.()[0];
@@ -803,6 +855,7 @@ setInterval(async () => {
 }, 30000);
 
 function listeningText() {
+  if (state.safe) return state.noWake ? 'Dinliyorum (güvenli mod, her söz komut)' : 'Dinliyorum (güvenli mod). "Nerv" diye seslen';
   if (state.noWake) return 'Dinliyorum (her söz komut)';
   return Date.now() < state.activeUntil ? 'Dinliyorum, devam et' : 'Dinliyorum. "Nerv" diye seslen';
 }
@@ -884,6 +937,7 @@ async function start() {
     state.mode = 'listen';
     await state.vad.start();
     state.running = true;
+    state.listenSince = Date.now();
     setDiag({ mic: micText() });
     await keepAwake();
     setOrb('listening', listeningText());
@@ -1701,11 +1755,15 @@ async function afterAuthShell() {
 }
 
 $('set-end-pace').addEventListener('change', (e) => prefs.set('endPace', e.target.value));
+$('set-safe').addEventListener('change', (e) => setSafe(e.target.checked));
+$('safe-hint-on').addEventListener('click', () => setSafe(true));
+$('safe-hint-x').addEventListener('click', hideSafeHint);
 $('set-tone').addEventListener('change', (e) => { prefs.set('tone', e.target.checked); if (e.target.checked) heardTone(); });
 $('set-hide-empty').addEventListener('change', (e) => prefs.set('hideEmpty', e.target.checked));
 $('open-settings').addEventListener('click', () => {
   search.reset();
   $('set-end-pace').value = state.endPace;
+  $('set-safe').checked = state.safe;
   $('set-tone').checked = state.tone;
   $('set-hide-empty').checked = document.body.classList.contains('hide-empty');
   themeCards($('set-themes'), document.documentElement.dataset.theme, (id) => prefs.set('theme', id));

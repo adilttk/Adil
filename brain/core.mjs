@@ -312,8 +312,17 @@ class UpstreamError extends Error {
 // model kalkmissa (400/404) listeden yenisi secilir.
 export const STT_DEFAULT = 'whisper-large-v3-turbo';
 export const STT_PROMPT = 'Nerv';
+// Guvenli mod (1.0 oncesi): model hesaptaki listeden secilir, uzun ipucu "Nerv" yazimini daha cok destekler
+export const STT_PROMPT_SAFE = 'Nerv, bugün neler var? Nerv ile konuşuyorum.';
 
-async function transcribe(config, wavBytes) {
+async function transcribe(config, wavBytes, { safe = false } = {}) {
+  if (safe) {
+    const model = config.sttModel || pickModel(await groqModels(config.groqKey), STT_PREFS);
+    if (!model) throw new Error('Groq hesabında konuşma tanıma modeli bulunamadı.');
+    const res = await sttRequest(config, wavBytes, model, STT_PROMPT_SAFE);
+    if (!res.ok) throw new UpstreamError('groq', res.status, await res.text());
+    return ((await res.json()).text || '').trim();
+  }
   const res = await sttRequest(config, wavBytes, config.sttModel || STT_DEFAULT);
   if (res.ok) return ((await res.json()).text || '').trim();
   const body = await res.text();
@@ -327,14 +336,14 @@ async function transcribe(config, wavBytes) {
   throw new UpstreamError('groq', res.status, body);
 }
 
-function sttRequest(config, wavBytes, model) {
+function sttRequest(config, wavBytes, model, prompt = STT_PROMPT) {
   const form = new FormData();
   form.append('file', new Blob([wavBytes], { type: 'audio/wav' }), 'ses.wav');
   form.append('model', model);
   form.append('language', 'tr');
   form.append('temperature', '0');
   form.append('response_format', 'json');
-  form.append('prompt', STT_PROMPT);
+  form.append('prompt', prompt);
   return fetch(`${GROQ_BASE()}/audio/transcriptions`, {
     method: 'POST',
     headers: { authorization: `Bearer ${config.groqKey}` },
@@ -1150,9 +1159,9 @@ function agendaSpeech(agenda) {
  * Ses parcasini yaziya cevirir; Nerv'e seslenildiyse cevap uretir.
  * send verilirse ara olaylar (duyulan metin, cumleler) akisla gonderilir.
  */
-async function hear(store, config, wav, { active, screens, keep, speakerOk = false }, send = null) {
+async function hear(store, config, wav, { active, screens, keep, speakerOk = false, safe = false }, send = null) {
   const tStt = Date.now();
-  const text = await transcribe(config, wav);
+  const text = await transcribe(config, wav, { safe });
   const timing = { stt: Date.now() - tStt };
   if (isHallucination(text)) return { text: '', addressed: false, timing };
   const lastReply = [...((await store.get('history')) || [])].reverse().find((m) => m.role === 'assistant')?.content;
@@ -1289,6 +1298,8 @@ export async function handle(req, store) {
         keep: url.searchParams.get('journal') !== '0',
         // Sayfa, sesi kayitli profille karsilastirdi ve esigi gecti (Nerv'in kendi sesi/yankisi gonderilmez)
         speakerOk: url.searchParams.get('spk') === '1',
+        // Guvenli mod: 1.0 oncesi yaziya cevirme (model listesi + eski ipucu)
+        safe: url.searchParams.get('safe') === '1',
       };
       if (!/ndjson/.test(req.headers.get('accept') || '')) return json(await hear(store, config, wav, opts));
       // Akis: once duyulan metin, sonra cevap cumle cumle, en sonda kalan her sey

@@ -120,7 +120,7 @@ test('sondaki sessizlik kirpilir, konusma korunur', () => {
   const a = new Float32Array(rate * 2); // 1 sn konusma + 1 sn sessizlik
   for (let i = 0; i < rate; i++) a[i] = Math.sin(i / 5) * 0.3;
   const t = trimTail(a, rate);
-  assert.ok(t.length >= rate && t.length <= rate + rate * 0.2, `${t.length}`);
+  assert.ok(t.length >= rate && t.length <= rate + rate * 0.3, `${t.length}`); // 250 ms pay
   assert.equal(trimTail(new Float32Array(1000), rate).length, 1000, 'tamamen sessiz parcaya dokunulmaz');
 });
 

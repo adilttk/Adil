@@ -67,6 +67,7 @@
         <p id="status" class="status" aria-live="polite">Başlatmak için dokun</p>
         <p id="heard-live" class="heard-live" hidden></p>
         <p id="lap-felt" class="lap-felt"></p>
+        <p id="safe-hint" class="news safe-hint" hidden><span id="safe-hint-text"></span><button id="safe-hint-on">Güvenli modu aç</button><button id="safe-hint-x" class="ghost" aria-label="Kapat">Kapat</button></p>
         <button id="its-me" hidden>Bu bendim, beni tanı</button>
         <button id="quick-enroll" hidden>Konuşarak kesebilmek için sesini tanıt (15 sn)</button>
         <details class="diag-box"><summary>Ayrıntılar</summary>
@@ -172,6 +173,10 @@
     </section>
     <section class="sec" id="sec-listen" aria-label="Dinleme ve konuşma">
       <h3>Dinleme ve konuşma</h3>
+    <label class="row">
+      <span>Güvenli mod (eski algılama)<small>Nerv seni algılamıyorsa aç: 1.0 öncesi algılamaya döner. Konuşma bitişi sabit 900 ms, sondaki sessizlik kırpılmaz, yazıya çevirmede eski model seçimi ve eski "Nerv" ipucu kullanılır. Biraz daha yavaştır. Bu cihazda kalır.</small></span>
+      <input type="checkbox" id="set-safe">
+    </label>
     <label class="row">
       <span>Sürekli kayıt<small>Nerv demesen de söylediklerin yazıya çevrilip hafızaya alınır. Kapalıyken yalnızca Nerv'e seslendiğin cümleler işlenir.</small></span>
       <input type="checkbox" id="set-journal">

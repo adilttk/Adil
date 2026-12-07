@@ -1,5 +1,15 @@
 # Değişiklikler
 
+## 1.0.1 — algılama düzeltmesi
+- **Güvenli mod (eski algılama):** Ayarlar › Dinleme ve konuşma. Tek dokunuşla 1.0 öncesine döner: konuşma bitişi sabit 900 ms,
+  sondaki sessizlik kırpılmaz, yazıya çevirmede model hesaptaki listeden seçilir ve eski uzun "Nerv" ipucu kullanılır. Cihazda kalır.
+- **Neden işlenmedi, ekranda yazıyor:** "Duydum ama 'Nerv' geçmedi: …", "Duydum ama yazıya çevrilemedi", "Ses çok kısa, gönderilmedi",
+  "Nerv konuşurken geldi, kendi sesim sanıldı", "yankı sanıldı", "Senin sesin değil". Son neden Ayrıntılar › Son gönderim'de kalır.
+- **Algılama bekçisi:** dinlerken 20 sn hiç konuşma algılanmazsa ya da arka arkaya 3 parça boş/atlanmış dönerse Nerv bunu söyler ve
+  Güvenli modu tek düğmeyle önerir (oturumda bir kez).
+- **Kırpma düzeltildi:** 1.0'daki kırpma, kelime sonundaki yumuşak sesleri (ör. son 200 ms) kesebiliyordu. Eşik artık ortam
+  gürültüsüne göre ve 250 ms pay bırakıyor; gerçek kayıtlarla test edildi.
+
 ## 1.0 — kalıcı sürüm
 
 ### Daha hızlı algı

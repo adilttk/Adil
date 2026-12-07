@@ -56,23 +56,64 @@ export function splitTracker(now = () => Date.now()) {
 
 /**
  * Parcanin sonundaki sessizligi kirpar (VAD bekleme suresi kadar sessizlik gonderilmesin).
- * Sonda ~150 ms pay birakir. 16 kHz, 10 ms'lik pencerelerle enerji olcer.
+ * Temkinli: esik, parcadaki en sessiz pencerelere (ortam gurultusu) gore belirlenir; tepe sesin
+ * yalnizca %0,5'i. Boylece kelime sonundaki yumusak sesler ("kaç"taki ç, "-sın" eki) kesilmez.
+ * Sonda 250 ms pay birakir. 16 kHz, 10 ms'lik pencerelerle enerji olcer.
  */
-export function trimTail(audio, rate = 16000, keepMs = 150) {
+export function trimTail(audio, rate = 16000, keepMs = 250) {
   const win = Math.round(rate / 100);
+  const n = Math.floor(audio.length / win);
+  if (n < 5) return audio;
+  const rms = new Float64Array(n);
   let peak = 0;
-  for (let i = 0; i < audio.length; i++) { const a = Math.abs(audio[i]); if (a > peak) peak = a; }
-  if (peak < 1e-4) return audio;
-  const floor = peak * 0.06;
-  let end = audio.length;
-  while (end - win > 0) {
+  for (let w = 0; w < n; w++) {
     let s = 0;
-    for (let i = end - win; i < end; i++) s += audio[i] * audio[i];
-    if (Math.sqrt(s / win) > floor) break;
-    end -= win;
+    for (let i = w * win; i < (w + 1) * win; i++) {
+      s += audio[i] * audio[i];
+      const a = Math.abs(audio[i]);
+      if (a > peak) peak = a;
+    }
+    rms[w] = Math.sqrt(s / win);
   }
-  const cut = Math.min(audio.length, end + Math.round((rate * keepMs) / 1000));
+  if (peak < 1e-4) return audio;
+  const noise = Float64Array.from(rms).sort()[Math.floor(n * 0.1)];
+  const floor = Math.max(noise * 2.5, peak * 0.005);
+  let last = n - 1;
+  while (last > 0 && rms[last] <= floor) last--;
+  const cut = Math.min(audio.length, (last + 1) * win + Math.round((rate * keepMs) / 1000));
   return cut < audio.length ? audio.subarray(0, cut) : audio;
+}
+
+/** Guvenli mod (1.0 oncesi algilama): sabit bitis sessizligi, uyarlama ve kirpma yok. */
+export const SAFE_END_MS = 900;
+
+/**
+ * Algilama bekcisi: arka arkaya 3 parca bos/atlanmis donerse ya da dinlerken 20 sn hic konusma
+ * algilanmazsa bir kez neden doner (guvenli mod onerisi icin). Basarili bir cevap sayaci sifirlar.
+ */
+export const WATCH_SILENT_MS = 20_000;
+export const WATCH_DROPS = 3;
+export function dropWatch() {
+  let drops = 0;
+  let lastSpeech = 0;
+  let warned = false;
+  return {
+    speech(t) { lastSpeech = t; },
+    ok() { drops = 0; },
+    reset(t) { drops = 0; lastSpeech = t; warned = false; },
+    drop() {
+      drops++;
+      if (warned || drops < WATCH_DROPS) return null;
+      warned = true;
+      return `Arka arkaya ${drops} ses parçası boş döndü ya da atlandı.`;
+    },
+    tick(t, listenSince) {
+      if (warned || !listenSince) return null;
+      if (t - Math.max(lastSpeech, listenSince) < WATCH_SILENT_MS) return null;
+      warned = true;
+      return '20 saniyedir hiç konuşma algılamadım.';
+    },
+  };
 }
 
 /** Kesme hassasiyeti: Nerv okurken onu susturmak icin gereken konusma olasiligi ve kesintisiz sure. */
