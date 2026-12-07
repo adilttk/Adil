@@ -1384,6 +1384,39 @@ Makinede de ayrıca açılmalıdır.`)) return;
         } catch (err) { $('set-pc-info').textContent = err.message; }
       });
       work.append(wbtn, wtxt);
+      // Guven duzeyi: yalnizca burada, "Rahat" icin sifreyle. Ses ya da model degistiremez.
+      if (d.workMode) {
+        const trust = document.createElement('div');
+        trust.className = 'note';
+        const relaxed = d.trust === 'rahat';
+        trust.textContent = relaxed ? 'Güven düzeyi: RAHAT (komutlar sorulmadan çalışır; silme, gönderme, sistem işleri yine sorulur) ' : 'Güven düzeyi: Dikkatli (komut çalıştırma sorulur) ';
+        const tbtn = document.createElement('button');
+        tbtn.className = 'link mini-btn';
+        tbtn.textContent = relaxed ? 'Dikkatli’ye al' : 'Rahat’a al…';
+        const setTrust = (level, password) => api('/api/pc/trust', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ id: d.id, level, password }) });
+        tbtn.addEventListener('click', async () => {
+          try {
+            if (relaxed) { await setTrust('dikkatli'); return showPc(); }
+            if (!confirm(`"${d.name}" RAHAT güven düzeyine alınsın mı?
+
+Rahat düzeyde Claude komut çalıştırma, paket kurma ve çalışma klasörü dışına yeni dosya yazma işlerini SORMADAN yapar. Onayladığın bir isteği yanlış anlarsa ya da okuduğu bir dosya/web sayfası onu yanıltırsa, bu makinedeki kullanıcının yapabildiği her şeyi yapan bir komut sen görmeden çalışabilir (ör. bozuk paket kurmak, klasörü karıştırmak). Silme ve üzerine yazma, sistem/kayıt defteri/servis/kullanıcı/güvenlik duvarı, ödeme ve sipariş, e-posta ve gönderi, dışarıya yükleme, git push ve yayın, kimlik bilgisi işleri bu düzeyde de HER SEFERİNDE sorulur; kesin yasaklar yasak kalır. İstediğin an Dikkatli'ye dönebilirsin.`)) return;
+            const pw = document.createElement('input');
+            pw.type = 'password';
+            pw.placeholder = 'Nerv şifren';
+            pw.autocomplete = 'current-password';
+            const ok = document.createElement('button');
+            ok.textContent = 'Rahat’a al';
+            ok.addEventListener('click', async () => {
+              try { await setTrust('rahat', pw.value); showPc(); } catch (err) { $('set-pc-info').textContent = err.message; }
+              pw.value = '';
+            });
+            trust.append(pw, ok);
+            pw.focus();
+          } catch (err) { $('set-pc-info').textContent = err.message; }
+        });
+        trust.append(tbtn);
+        work.append(trust);
+      }
       for (const r of d.rules || []) {
         const rule = document.createElement('div');
         rule.className = 'note';

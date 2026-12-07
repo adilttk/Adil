@@ -136,10 +136,19 @@ Komut çalıştırma gibi işler Nerv ekranında **senin onayına** gelir.
 
 | Kademe | Ne | Nasıl |
 |---|---|---|
-| **Otomatik** | Okuma ve arama, web araması, sorgusuz web sayfası okuma, çalışma klasörlerinde yeni dosya ve düzenleme | Sormadan yapılır, günlüğe yazılır |
-| **Sor (hatırlanabilir)** | Tanınan komutlar (npm, git status, python, dotnet, `node --version` gibi salt okunur komutlar dahil), paket kurma, çalışma klasörü dışına yeni dosya ya da düzenleme, klasör dışından okuma, parametreli web adresi | Ekranda düğme ya da sesle "evet". **Bunu hep yap** / "evet, hep yap" derse o kalıp (ör. `Bash(npm test)`) o makinede izin listesine girer. Liste Ayarlar'da görünür ve silinebilir. |
+| **Otomatik** | Okuma ve arama, web araması, sorgusuz web sayfası okuma, çalışma klasörlerinde yeni dosya ve düzenleme; dar bir zararsız komut listesi: tanınan programın sürüm sorgusu (`node --version`), `dir`/`ls`/`pwd`, `git status`/`log`/`diff`, çalışma klasöründeki dosyayı `type`/`cat` ile okuma | Sormadan yapılır, günlüğe yazılır |
+| **Sor (hatırlanabilir)** | Tanınan komutlar (npm, git pull, python -m, dotnet...), paket kurma, çalışma klasörü dışına yeni dosya ya da düzenleme, klasör dışından okuma, parametreli web adresi | Ekranda düğme ya da sesle "evet". **Bunu hep yap** / "evet, hep yap" derse o kalıp (ör. `Bash(npm test)`) o makinede izin listesine girer. Liste Ayarlar'da görünür ve silinebilir. |
 | **Her seferinde sor** | Silme, taşıma, yeniden adlandırma, var olan dosyanın üzerine yazma; disk, format, kayıt defteri, servis, güvenlik duvarı, kullanıcı işlemleri; ödeme, sipariş; e-posta ve dışarıya dosya ya da veri gönderme; git push, yayınlama, deploy; kimlik bilgisi; gizli veya dolaylı komut (`iex`, `-EncodedCommand`, `$(...)`); **tanınmayan her komut ve araç** | **Hatırlanmaz.** Yalnızca ekrandaki **Onayla** düğmesi (ek onay penceresiyle) ya da kayıtlı ses profilinle eşleşen sesli "onaylıyorum". Ses profili yoksa yalnızca düğme. Yazılı sohbetle onaylanmaz. |
 | **Yasak** | Güvenlik yazılımını ya da güvenlik duvarını kapatma; yardımcının kendi dosyaları ve günlüğü (`NervPC`); Claude'un izin ve ayar dosyaları (`.claude`, `.mcp.json`, `--dangerously...`); SSH, bulut ve git kimlik dosyaları; yedek ve önyükleme silme; alt ajan (Task) ve başka MCP araçları | Hiç yapılmaz, sorulmaz |
+
+Betik ya da program dosyası çalıştırmak (`python x.py`, `node a.mjs`, `.\kur.ps1`, `x.exe`) ve indirip çalıştırmak (`curl … | sh`, `iwr … | iex`) içeriği görülmediği için **her seferinde sorulur**.
+
+### Güven düzeyi (makine başına)
+
+Nerv › Ayarlar › Bilgisayar yardımcısı'nda iş modu açık makinenin altında seçilir. Yalnızca oradan değişir; ses ya da Claude değiştiremez.
+- **Dikkatli** (varsayılan): "Sor" kademesi her seferinde sorulur (hatırlattığın kurallar hariç).
+- **Rahat** (şifreyle açılır, riskini anlatan onaydan sonra): "Sor" kademesi sorulmadan çalışır. "Her seferinde sor" kademesi ve yasaklar **her düzeyde aynen** kalır; bunları kapatan bir ayar yoktur.
+- İş modu kapatılınca makine Dikkatli'ye döner.
 
 Claude Code bazı salt okunur komutları (`ls`, `cat`, `git status`...) normalde hiç sormadan çalıştırır ve bu liste ayarla kapatılamaz. Nerv iş modunda Claude'a `--settings` ile `permissions.ask: ["Bash","PowerShell"]` verir: böylece **her komut** izin kapısına gelir ve kademeyi Nerv belirler. Komutlar için otomatik kademe yoktur.
 

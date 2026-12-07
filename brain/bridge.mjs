@@ -90,7 +90,7 @@ export async function startBridge(store, queue, { prompt, fresh = false, memory 
   const job = { id, dev: pc.id, work: !!pc.workMode, q, text: '', status: 'queued', at: Date.now(), lastAt: 0, seq: -1, error: null, cancel: false };
   await store.set('bridge:job', job);
   // Is modu: makine Ayarlar'da acikken; hatirlanan (yalnizca "sor" kademesi) kurallar da gider
-  const work = pc.workMode ? { mode: 'is', rules: await getRules(store, pc.id) } : {};
+  const work = pc.workMode ? { mode: 'is', rules: await getRules(store, pc.id), trust: pc.trust === 'rahat' ? 'rahat' : 'dikkatli' } : {};
   const action = { do: 'claude_sor', job: id, prompt: q, ...work, ...(resume ? { resume } : {}), ...(!resume && memory ? { memory: String(memory).slice(0, 8000) } : {}) };
   if (!(await queue([action]))) throw new BridgeError('Bilgisayar yardımcısı eşleşmemiş.');
   return job;

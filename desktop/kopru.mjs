@@ -255,7 +255,7 @@ export function createBridge({ cfg, log, spawnFn = spawn, now = Date.now, timeou
   }
 
   /** Is modu izin kapisi: 127.0.0.1'de, bu calismaya ozel belirtecle. */
-  function startGate(job, ctx, rules, audit) {
+  function startGate(job, ctx, rules, audit, trust = 'dikkatli') {
     const token = randomBytes(24).toString('hex');
     const decideOne = async (tool, input) => {
       const c = classify(tool, input, ctx);
@@ -266,6 +266,8 @@ export function createBridge({ cfg, log, spawnFn = spawn, now = Date.now, timeou
         audit({ ...base, karar: 'izin', via: 'otomatik' });
         return { allow: true };
       }
+      // "Rahat" guven duzeyi: yalnizca "sor" kademesi sorulmadan gecer; "her seferinde sor" ve yasak aynen kalir
+      if (c.tier === 'sor' && trust === 'rahat') { audit({ ...base, karar: 'izin', via: 'rahat güven düzeyi' }); return { allow: true }; }
       if (rememberedAllows(c, rules)) { audit({ ...base, karar: 'izin', via: `hatırlanan kural ${c.key}` }); return { allow: true }; }
       if (!approvals) { audit({ ...base, karar: 'ret', via: 'onay yolu yok' }); return { allow: false, message: 'Onay alınamadı.' }; }
       // Adil'e sor: istek Nerv'e gider, karar yalnizca Nerv sayfasindan (ya da dogrulanmis sesten) gelir
@@ -359,7 +361,7 @@ export function createBridge({ cfg, log, spawnFn = spawn, now = Date.now, timeou
           const dirs = dirCheck(cfg.workDirs || [], { helperDir });
           const problem = settingsCheck();
           if (problem) throw new Error(problem);
-          gate = await startGate(job, { workDirs: dirs, helperDir, created: new Set() }, [...(action.rules || [])].filter((k) => /^(Bash|Read|Edit|Write|WebFetch)\(/.test(k)), audit);
+          gate = await startGate(job, { workDirs: dirs, helperDir, created: new Set() }, [...(action.rules || [])].filter((k) => /^(Bash|Read|Edit|Write|WebFetch)\(/.test(k)), audit, action.trust === 'rahat' ? 'rahat' : 'dikkatli');
           const mcpConfig = { mcpServers: { nervizin: { command: process.execPath, args: [path.join(HERE, 'izin-mcp.mjs')], env: { NERV_IZIN_PORT: String(gate.port), NERV_IZIN_TOKEN: gate.token } } } };
           args = [...claudeWorkArgs({ prompt: action.prompt, resume: action.resume, memory: action.memory, workDirs: dirs, mcpConfig })];
           cwd = dirs[0];

@@ -7,7 +7,7 @@ import Anthropic from '@anthropic-ai/sdk';
 import { DriveError, driveStatus, saveDrive, authUrl, finishAuth, disconnectDrive, syncDrive, changesSpeech, readSpeech } from './drive.mjs';
 import { TtsError, ttsStatus, saveTts, synthesize } from './tts.mjs';
 import { TyError, TY_ASK_RE, tyStatus, saveTy, removeTy, tyTest, tySnapshot, snapshotText, takeAnnouncements, searchCategories, searchBrands, categoryAttributes, cargoProviders, listDrafts, getDraft, newDraft, updateDraft, deleteDraft, draftFromText, draftSpeech, missingFields, validateDraft, prepareSend, submitDraft, readLog, checkBatches, saveImage, loadImage } from './trendyol.mjs';
-import { devices, deviceFromRequest, pairDevice, removeDevice, setActive, queuePc, takeQueue, deviceHello, pcStatus, setWorkMode, removeRule } from './devices.mjs';
+import { devices, deviceFromRequest, pairDevice, removeDevice, setActive, queuePc, takeQueue, deviceHello, pcStatus, setWorkMode, removeRule, setTrust } from './devices.mjs';
 import { BridgeError, bridgeSettings, saveBridgeSettings, bridgeStatus, startBridge, bridgePart, bridgeRead, cancelBridge, newTopic, helloInfo, bridgeIntent, createApproval, approvalStatus, decideApproval, answerApproval, pendingApprovals } from './bridge.mjs';
 import { KbError, getPending, setPending, kbContext, kbStatus, kbSettings, saveKbSettings, addItem, updateItem, addDoc, updateDoc, removeEntry, clearKb, exportKb, loadKb, docText } from './knowledge.mjs';
 
@@ -1436,6 +1436,13 @@ export async function handle(req, store) {
       const body = await req.json().catch(() => ({}));
       if (body.work === true && !passwordOk(config, String(body.password || ''))) return json({ error: 'Şifre yanlış; iş modu açılmadı.' }, 403);
       try { await setWorkMode(store, String(body.id || ''), body.work === true); } catch (e) { return json({ error: e.message }, 404); }
+      return json(await pcStatus(store));
+    }
+    // Guven duzeyi: yalnizca sayfadan, "rahat" icin sifre yeniden girilir. Model ya da ses degistiremez (sohbet yolunda yok).
+    if (path === '/api/pc/trust' && req.method === 'POST') {
+      const body = await req.json().catch(() => ({}));
+      if (body.level === 'rahat' && !passwordOk(config, String(body.password || ''))) return json({ error: 'Şifre yanlış; güven düzeyi değişmedi.' }, 403);
+      try { await setTrust(store, String(body.id || ''), String(body.level || '')); } catch (e) { return json({ error: e.message }, 400); }
       return json(await pcStatus(store));
     }
     if (path === '/api/pc/rules' && req.method === 'DELETE') {

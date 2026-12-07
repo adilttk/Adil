@@ -111,7 +111,7 @@ export async function deviceHello(store, dev, info) {
   await saveDevice(store, { ...dev, bridge: info, seenAt: Date.now() });
 }
 
-const publicDevice = (d, active = null) => ({ id: d.id, name: d.name, createdAt: d.createdAt, seenAt: d.seenAt || null, online: isOnline(d), bridge: d.bridge || null, workMode: !!d.workMode, active: active ? d.id === active : undefined });
+const publicDevice = (d, active = null) => ({ id: d.id, name: d.name, createdAt: d.createdAt, seenAt: d.seenAt || null, online: isOnline(d), bridge: d.bridge || null, workMode: !!d.workMode, trust: d.workMode && d.trust === 'rahat' ? 'rahat' : 'dikkatli', active: active ? d.id === active : undefined });
 
 export async function pcStatus(store) {
   const [list, log, act] = await Promise.all([devices(store), store.get('pclog'), activeDevice(store)]);
@@ -132,8 +132,23 @@ export async function setWorkMode(store, id, on) {
   const list = await devices(store);
   const dev = list.find((d) => d.id === id);
   if (!dev) throw new Error('Böyle bir makine yok.');
-  await store.set('pcs', list.map((d) => (d.id === id ? { ...d, workMode: !!on } : d)));
+  // Is modu kapaninca guven duzeyi de "dikkatli"ye doner
+  await store.set('pcs', list.map((d) => (d.id === id ? { ...d, workMode: !!on, ...(on ? {} : { trust: 'dikkatli' }) } : d)));
   if (!on) await store.set(`pcrules:${id}`, []);
+}
+
+export const TRUST = ['dikkatli', 'rahat'];
+/**
+ * Guven duzeyi (makine basina). "rahat": "sor" kademesi sorulmadan calisir. "Her seferinde sor" ve yasaklar
+ * her duzeyde aynen kalir; bunlari kapatan bir duzey yoktur. Yalnizca Ayarlar'dan, sifreyle degisir.
+ */
+export async function setTrust(store, id, level) {
+  if (!TRUST.includes(level)) throw new Error('Bilinmeyen güven düzeyi.');
+  const list = await devices(store);
+  const dev = list.find((d) => d.id === id);
+  if (!dev) throw new Error('Böyle bir makine yok.');
+  if (level === 'rahat' && !dev.workMode) throw new Error('Önce iş modunu aç.');
+  await store.set('pcs', list.map((d) => (d.id === id ? { ...d, trust: level } : d)));
 }
 
 const RULE_RE = /^(Bash|Read|Edit|Write|WebFetch)\([^()\n]{1,200}\)$/;

@@ -88,16 +88,40 @@ export function commandKey(part) {
   return `Bash(${head}${sub})`;
 }
 
-export function classifyCommand(cmd) {
+/** Betik dosyasi calistirma: icerigi gorulmedigi icin siniflandirilamaz, her seferinde sorulur. */
+const SCRIPT_RE = /^(?:&\s*)?(?:["']?(?:\.{1,2}[\\/]|[a-z]:[\\/]|[\\/])?[^\s"']*\.(?:ps1|psm1|bat|cmd|sh|bash|vbs|vbe|js|mjs|cjs|py|pyw|rb|pl|exe|msi|com|scr|hta|wsf|lnk)["']?)(?:\s|$)|^(?:python3?|py|node|deno|bun|ruby|perl|bash|sh|zsh|pwsh|powershell|cmd|cscript|wscript|mshta|msiexec|rundll32|regsvr32)(?:\.exe)?\s+(?:-[\w-]+\s+)*["']?[^\s-][^\s"']*\.(?:ps1|psm1|bat|cmd|sh|js|mjs|cjs|py|pyw|rb|pl|vbs|vbe|wsf|hta|msi|dll)\b/i;
+
+const inDirs = (p, dirs) => dirs.some((d) => inside(p, d));
+/**
+ * Acikca zararsiz, salt okunur tek komutlar: her guven duzeyinde sorulmadan calisir. Liste bilerek dardir.
+ * Surum sorgusu (taninan program), dizin listeleme, bulunulan yer, git status/log/diff, calisma klasorundeki dosyayi okuma.
+ */
+export function safeReadonly(part, { workDirs = [] } = {}) {
+  const p = String(part).trim();
+  if (/[<>`$]|\.\.[\\/]|--output|\s-o\b/i.test(p)) return false;
+  const words = p.split(/\s+/);
+  const head = words[0].replace(/^.*[\\/]/, '').replace(/\.(exe|cmd)$/i, '').toLowerCase();
+  if (words.length === 2 && /^(--version|-v|-V|version)$/.test(words[1]) && CMD_KNOWN.test(head)) return true;
+  if (/^(ls|dir|gci|get-childitem|pwd|get-location)$/.test(head)) return words.slice(1).every((w) => /^-{0,2}[a-z]+$/i.test(w) || (dirs(workDirs) && inDirs(unq(w), workDirs)));
+  if (head === 'git' && /^(status|log|diff)$/.test(words[1] || '')) return words.slice(2).every((w) => /^-{1,2}[a-z][\w-]*(=\d+)?$/i.test(w) || /^-\d+$/.test(w));
+  if (/^(cat|type|get-content|gc)$/.test(head) && words.length === 2) return dirs(workDirs) && inDirs(path.isAbsolute(unq(words[1])) ? unq(words[1]) : path.join(workDirs[0], unq(words[1])), workDirs) && !forbiddenPath(path.join(workDirs[0], unq(words[1])), {});
+  return false;
+}
+const unq = (w) => String(w).replace(/^["']|["']$/g, '');
+const dirs = (d) => Array.isArray(d) && d.length > 0;
+
+export function classifyCommand(cmd, ctx = {}) {
   const c = String(cmd || '').trim();
   if (!c) return { tier: 'hepsor', reason: 'boş komut' };
   if (c.length > 2000) return { tier: 'hepsor', reason: 'çok uzun komut' };
   for (const [re, why] of CMD_FORBIDDEN) if (re.test(c)) return { tier: 'yasak', reason: why };
   for (const [re, why] of CMD_ALWAYS) if (re.test(c)) return { tier: 'hepsor', reason: why };
   const parts = splitCommand(c);
+  if (parts.length === 1 && safeReadonly(parts[0], ctx)) return { tier: 'oto', reason: 'zararsız salt okunur komut' };
   let out = null;
   for (const p of parts) {
     const head = p.split(/\s+/)[0].replace(/^["']|["']$/g, '').replace(/^.*[\\/]/, '');
+    if (SCRIPT_RE.test(p)) { out = { tier: 'hepsor', reason: 'betik/program dosyası çalıştırma (içeriği görülmedi)' }; continue; }
     const r = CMD_KNOWN.test(head)
       ? { tier: 'sor', reason: INSTALL_RE.test(p) ? 'paket kurma' : 'komut çalıştırma', key: commandKey(p) }
       : { tier: 'hepsor', reason: `tanınmayan komut: ${head.slice(0, 40)}` };
@@ -158,7 +182,7 @@ export function classify(tool, input = {}, ctx = {}) {
       return res('sor', 'çalışma klasörü dışına yazma', 'Klasör dışında yeni dosya', p, `Write(${path.dirname(norm(p))})`);
     }
     case 'Bash': case 'PowerShell': {
-      const r = classifyCommand(input.command);
+      const r = classifyCommand(input.command, { workDirs: dirs });
       return res(r.tier, r.reason, 'Komut çalıştırma', input.command, r.key);
     }
     default:
