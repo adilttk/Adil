@@ -5,6 +5,7 @@
 import { createHash, pbkdf2Sync, randomBytes, timingSafeEqual } from 'node:crypto';
 import Anthropic from '@anthropic-ai/sdk';
 import { DriveError, driveStatus, saveDrive, authUrl, finishAuth, disconnectDrive, syncDrive, changesSpeech, readSpeech, projectsSpeech, expectedFor, syncIfStale } from './drive.mjs';
+import { devTurn, devPart, devStatus, decideDev, requestPublish, requestRollback, cancelDev, takeDevAnnouncements } from './gelistir.mjs';
 import { BEYIN, projectsBrief, projectStates, loadTasks, createTask, flushTasks, taskResult, takeTaskAnnouncements } from './beyin.mjs';
 import { TtsError, ttsStatus, saveTts, synthesize } from './tts.mjs';
 import { TyError, TY_ASK_RE, tyStatus, saveTy, removeTy, tyTest, tySnapshot, snapshotText, takeAnnouncements, searchCategories, searchBrands, categoryAttributes, cargoProviders, listDrafts, getDraft, newDraft, updateDraft, deleteDraft, draftFromText, draftSpeech, missingFields, validateDraft, prepareSend, submitDraft, readLog, checkBatches, saveImage, loadImage } from './trendyol.mjs';
@@ -60,7 +61,7 @@ Kurallar:
   [[PC is=kilitle]]
   Dosya silme, taşıma, yazı yazma, komut çalıştırma, ödeme ve şifre işlerini yapamazsın; istenirse yapamadığını tek cümleyle söyle.
 - Ekran panelleri: Nerv ekranında üstte iki büyük panel (sol, sag) ve altta beş küçük panel (alt1 ... alt5, soldan sağa) var. Adil bir panelde bir şey göstermeni isterse:
-  [[PANEL yer=<sol|sag|alt1|alt2|alt3|alt4|alt5> icerik=<sohbet|gundem|saat|hava|doviz|harcama|bilgisayar|notlar|arastirma|projeler|raporlar|hafiza|trendyol|kopru|web|bos> adres=<yalnızca web için tam https adresi>]]
+  [[PANEL yer=<sol|sag|alt1|alt2|alt3|alt4|alt5> icerik=<sohbet|gundem|saat|hava|doviz|harcama|bilgisayar|notlar|arastirma|projeler|raporlar|hafiza|trendyol|kopru|gelistirme|web|bos> adres=<yalnızca web için tam https adresi>]]
   Örnek: "sağ panelde YouTube'u aç" -> [[PANEL yer=sag icerik=web adres=https://www.youtube.com]].
 - Araştırma: Adil açıkça bir konuyu "araştır" derse (kısa bir bilgi sorusu değil, araştırma işi) cevabına [[ARASTIR konu="<konu>" proje="<söylediyse proje adı>"]] ekle; sesli kısımda yalnızca "Araştırıyorum, bitince haber veririm." de.
 - Kalıcı hafıza: Yukarıdaki "Adil hakkında bilinenler" Adil'in kendi verdiği bilgilerdir; sorulduğunda ve gerektiğinde bunlara dayan.
@@ -803,6 +804,12 @@ async function converse(store, config, text, memory, screens = 1, { followUp = f
     await saveTurn(store, history, text, approved);
     return { reply: approved, rest: approved, actions: [{ type: 'bridge', status: true }], notice: null, timing: { model: 0, tier: 'kopru' } };
   }
+  // Nerv'i konusarak gelistirme: "kendini gelistir", "yayinla", "geri al", "degisikligi iptal et" ve bekleyen onaya evet/hayir
+  const devSaid = skipBridge ? null : await devTurn(store, text, { via: via === 'ses' ? 'ses' : 'yazi' });
+  if (devSaid) {
+    await saveTurn(store, history, text, devSaid);
+    return { reply: devSaid, rest: devSaid, actions: [{ type: 'dev' }], notice: null, timing: { model: 0, tier: 'kopru' } };
+  }
   // "Detay ver / devamini oku": son cevabin sesli okunmayan kismi (modelsiz)
   if (DETAIL_RE.test(text) && String(text).trim().split(/\s+/).length <= 6) {
     const more = await lastMore(store, history);
@@ -1269,7 +1276,7 @@ export async function handle(req, store) {
     if (!config) return json({ error: 'Kurulum yapılmamış.' }, 409);
 
     // Bilgisayar yardimcisinin kendi uc noktalari: sifre degil cihaz anahtari ister
-    if (['/api/pc/poll', '/api/pc/result', '/api/pc/hello', '/api/pc/bridge', '/api/pc/approval'].includes(path)) {
+    if (['/api/pc/poll', '/api/pc/result', '/api/pc/hello', '/api/pc/bridge', '/api/pc/approval', '/api/pc/dev'].includes(path)) {
       const dev = await deviceFromRequest(store, req);
       if (!dev) return json({ error: 'Cihaz anahtarı geçersiz.' }, 401);
       if (path === '/api/pc/poll' && req.method === 'GET') return json({ commands: await takeQueue(store, dev) });
@@ -1289,6 +1296,7 @@ export async function handle(req, store) {
         return json({ ok: true });
       }
       if (path === '/api/pc/approval') return json(await createApproval(store, dev, body));
+      if (path === '/api/pc/dev') return json(await devPart(store, body, dev.id));
       return json(await bridgePart(store, body, dev.id));
     }
 
@@ -1461,7 +1469,18 @@ export async function handle(req, store) {
     if (path === '/api/beyin/announce' && req.method === 'GET') {
       await syncIfStale(store, summarizer(store, config), BEYIN.staleMs);
       await flushTasks(store);
-      return json({ done: await takeTaskAnnouncements(store) });
+      return json({ done: await takeTaskAnnouncements(store), dev: await takeDevAnnouncements(store) });
+    }
+    // Gelistirme paneli ve ekran dugmeleri (guvenlik dosyasi degistiyse yayin onayi yalnizca buradan)
+    if (path === '/api/dev' && req.method === 'GET') return json(await devStatus(store));
+    if (path === '/api/dev/diff' && req.method === 'GET') return json({ diff: String((await store.get('dev:diff')) || '') });
+    if (path === '/api/dev/decide' && req.method === 'POST') {
+      const b = await req.json().catch(() => ({}));
+      return json({ say: await decideDev(store, { id: String(b.id || ''), ok: b.ok === true, via: 'ekran' }), ...(await devStatus(store)) });
+    }
+    if (['/api/dev/publish', '/api/dev/rollback', '/api/dev/cancel'].includes(path) && req.method === 'POST') {
+      const say = path.endsWith('publish') ? await requestPublish(store) : path.endsWith('rollback') ? await requestRollback(store) : await cancelDev(store);
+      return json({ say, ...(await devStatus(store)) });
     }
     if (path.startsWith('/api/projects/') && req.method === 'GET') {
       const p = (await loadProjects(store))[path.slice('/api/projects/'.length)];

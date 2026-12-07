@@ -8,6 +8,7 @@
 //   node nerv-pc.mjs kopru <klasor>                            Claude koprusunun okuyacagi tek klasor
 //   node nerv-pc.mjs is-modu ac <klasor...> | kapat              is modunun yerel onayi
 //   node nerv-pc.mjs durdur                                    calisan yardimciyi durdurur
+//   node nerv-pc.mjs gelistirme <repo> [dal]                   Nerv'i konusarak gelistirme: reponun yeri (yerel onay)
 //   node nerv-pc.mjs beyin <klasor>                            Nerv-Beyin'in yerel Drive klasoru (gorev dosyalari icin)
 //   node guncelle.mjs                                          dosyalari Nerv'den indirip SHA-256 ile dogrular
 //
@@ -21,9 +22,10 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createBridge, checkWorkDirs, gitBashPath } from './kopru.mjs';
 import { applyUpdate } from './guncelle.mjs';
+import { createDev } from './gelistir.mjs';
 
 /** Yardimcinin surumu: Nerv Ayarlar'da gosterilir, yenisi varsa "Yardimciyi guncelle" cikar. */
-export const HELPER_VERSION = '1.1.0';
+export const HELPER_VERSION = '1.2.0';
 
 export const HOME_DIR = process.env.NERV_PC_DIR || path.join(process.env.LOCALAPPDATA || os.homedir(), 'NervPC');
 const CONFIG = path.join(HOME_DIR, 'config.json');
@@ -377,6 +379,28 @@ async function main(argv) {
     console.log('Bu makinede iş modu açıldı. Nerv › Ayarlar › Bilgisayar yardımcısı bölümünde bu makine için de açman gerekir. Yardımcıyı yeniden başlat.');
     return;
   }
+  if (cmd === 'gelistirme') {
+    // Nerv'i konusarak gelistirme: Claude bu repoda (ayri dalda) calisir; yayin ve push yalnizca Nerv'deki onayla
+    const cfg = readConfig();
+    if (!cfg) throw new Error('Önce eşleştir.');
+    const r = cleanDir(a1);
+    if (r.error) throw new Error(r.error);
+    if (!fs.existsSync(path.join(r.dir, '.git'))) throw new Error(`"${r.dir}" bir git reposu değil. Önce gelistirme-kur.bat ile klonla.`);
+    checkWorkDirs([r.dir], { helperDir: HOME_DIR });
+    const base = cleanInput(a2) || null;
+    if (base && !/^[\w./-]{1,100}$/.test(base)) throw new Error('Dal adı geçersiz.');
+    console.log(`GELİŞTİRME: Nerv'e "kendini geliştir" dediğinde Claude ${r.dir} içinde ayrı bir dalda dosya oluşturup düzenleyebilecek.`);
+    console.log("Testleri ve build'i yardımcı çalıştırır (Claude'un yazdığı kod bu kullanıcının yetkisiyle çalışır).");
+    console.log("Yayın (wrangler deploy) ve git push yalnızca Nerv ekranındaki onayla yapılır. Nerv Ayarlar'da bu makine için iş modu da açık olmalı.");
+    const rl = (await import('node:readline')).createInterface({ input: process.stdin, output: process.stdout });
+    const answer = await new Promise((res) => rl.question('Açmak için büyük harflerle EVET yaz: ', res));
+    rl.close();
+    if (answer.trim() !== 'EVET') { console.log('Açılmadı.'); return; }
+    fs.writeFileSync(CONFIG, JSON.stringify({ ...cfg, devDir: r.dir, devBase: base }, null, 2));
+    log({ olay: 'gelistirme-klasoru', dir: r.dir, dal: base });
+    console.log('Tamam. Yardımcıyı yeniden başlat.');
+    return;
+  }
   if (cmd === 'beyin') {
     const cfg = readConfig();
     if (!cfg) throw new Error('Önce eşleştir.');
@@ -411,7 +435,9 @@ async function main(argv) {
   const gb = win ? gitBashPath() : null;
   if (win) log(gb ? { olay: 'git-bash', yol: gb } : { olay: 'uyari', mesaj: 'Git for Windows (Git Bash) bulunamadı: Claude komutları PowerShell aracıyla çalıştıracak. Sorun olursa Git for Windows kur (KOPRU-KURULUM.md).' });
   // Kopru bilgisi Nerv'e bildirilir (klasor ayarli mi); soru icerigi degil
-  await call(cfg, '/api/pc/hello', { bridge: { version: HELPER_VERSION, platform: process.platform, ...(win ? { gitBash: !!gb } : {}), dir: cfg.bridgeDir ? path.basename(cfg.bridgeDir) : null, ready: !!(cfg.bridgeDir && fs.existsSync(cfg.bridgeDir)), work: cfg.workMode === true, beyin: !!beyinDir, workDirs: (cfg.workDirs || []).map((d) => path.basename(d)) } }).catch(() => {});
+  await call(cfg, '/api/pc/hello', { bridge: { version: HELPER_VERSION, platform: process.platform, ...(win ? { gitBash: !!gb } : {}), dir: cfg.bridgeDir ? path.basename(cfg.bridgeDir) : null, ready: !!(cfg.bridgeDir && fs.existsSync(cfg.bridgeDir)), work: cfg.workMode === true, beyin: !!beyinDir, dev: !!(cfg.devDir && fs.existsSync(path.join(cfg.devDir, '.git'))), workDirs: (cfg.workDirs || []).map((d) => path.basename(d)) } }).catch(() => {});
+  const dev = createDev({ cfg, log, bridge, send: (b) => call(cfg, '/api/pc/dev', b) });
+  const DEV_OPS = { gelistir: 'develop', yayinla: 'publish', geri_al: 'rollback', gelistir_iptal: 'cancel' };
   let wait = POLL_MS;
   for (;;) {
     if (fs.existsSync(STOP)) {
@@ -446,6 +472,12 @@ async function main(argv) {
             log({ olay: 'guncelle', ok: false, message: e.message });
             await call(cfg, '/api/pc/result', { id: c.id, do: 'guncelle', ok: false, message: e.message }).catch(() => {});
           }
+          continue;
+        }
+        if (DEV_OPS[c.action?.do]) {
+          if (dry) { log({ olay: 'gelistir', do: c.action.do, kuru: true }); continue; }
+          // Beklenmez: is surerken iptal komutu da gelebilsin. Klasor sunucudan degil, bu makinenin ayarindan gelir.
+          dev[DEV_OPS[c.action.do]](c.action).catch((e) => log({ olay: 'gelistir-hata', hata: e.message }));
           continue;
         }
         if (c.action?.do === 'gorev_yaz') {

@@ -1,9 +1,9 @@
 // Kullanicinin gordugu kisa yazilar ve saf yardimcilar: hatalar, surum, yenilikler, ayar arama.
 // Tarayicidan bagimsiz (Node testlerinde de calisir).
 
-export const VERSION = '1.1.0';
+export const VERSION = '1.2.0';
 /** Ana ekranda bir kez, Ayarlar'da her zaman gorunen tek satir. */
-export const NEWS = 'Projeler bağlandı (Nerv-Beyin): "projelerde ne var", "şunu X projesine ilet". Algılama için Güvenli mod.';
+export const NEWS = 'Nerv kendini geliştirebilir: "Nerv, kendini geliştir: …", "yayınla", "geri al" (sunucuda kurulum: GELISTIRME.md).';
 
 export const THEMES = [
   { id: 'enerji', name: 'Enerji', hint: 'Canlı mavi, turuncu vurgu' },

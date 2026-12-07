@@ -1,5 +1,18 @@
 # Değişiklikler
 
+## 1.2 — Nerv'i konuşarak geliştirme
+- "Nerv, kendini geliştir: …": Claude Code, sunucudaki Nerv reposunda ayrı bir dalda değişikliği yapar.
+  Yardımcı testleri ve build'i çalıştırır, değişikliği o dalda commit'ler. Nerv özeti ve test sonucunu söyler.
+- "Nerv, yayınla": sunucu, bu commit için test ve build geçtiyse onay ister. Onaydan sonra yardımcı önceki sürümü kaydeder,
+  `wrangler deploy` ve `git push` yapar. "Nerv, geri al": onaydan sonra `wrangler rollback` ve git revert.
+  "Nerv, değişikliği iptal et": dal silinmeden bırakılır.
+- Güvenlik dosyaları (izin, köprü, cihaz/yetki, paket/derleme ayarları) değiştiyse yayın yalnızca ekrandaki düğmeyle onaylanır.
+  Bu dosyalar panelde kırmızı görünür.
+- Yeni **Geliştirme** paneli: durum, istekler, değişen dosyalar, test/build, fark, Yayınla/Onayla/Geri al/İptal.
+- İzinler sıkılaştı: `.env`, `.dev.vars`, wrangler girişi ve GitHub belirteci hiçbir işte okunamaz.
+  Geliştirme işinde Claude yayınlayamaz, push/commit edemez, dal değiştiremez, `.git` içine yazamaz.
+- Yardımcı 1.2.0. Sunucuda kurulum: `desktop\gelistirme-kur.bat`, ayrıntı GELISTIRME.md.
+
 ## 1.1 — Nerv-Beyin: projeler Nerv'e bağlı
 - Drive okuması **Nerv-Beyin** klasörüne genişledi (varsayılan ad; Ayarlar'dan değiştirilebilir, eski "Nerv Raporlar" kaydı kendiliğinden geçer).
   `projeler/<ad>/durum.md` proje durumu olarak okunur; her konuşmada kısa "projeler özeti" (ad, güncelleme, özet, Adil'den beklenen) bilinir.

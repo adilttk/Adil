@@ -323,7 +323,8 @@ export function createBridge({ cfg, log, spawnFn = spawn, now = Date.now, timeou
       if (current && (!id || current.id === id)) { current.cancelled = true; kill(current.child); return true; }
       return false;
     },
-    async run(action, send) {
+    /** local: yardimcinin kendi verdigi ayarlar (sunucudan gelmez). devDir: gelistirme isi, calisma klasoru Nerv reposu. */
+    async run(action, send, local = {}) {
       const id = String(action.id || '');
       if (current) { await send({ id, done: true, ok: false, error: 'Claude hâlâ önceki soruyu cevaplıyor.' }); return; }
       const t0 = now();
@@ -367,11 +368,12 @@ export function createBridge({ cfg, log, spawnFn = spawn, now = Date.now, timeou
         let limit = timeoutMs;
         if (work) {
           // Is modu iki anahtar ister: Nerv Ayarlar'da (sunucu) ve bu makinede (config.json, yerel onay)
-          if (cfg.workMode !== true) throw new Error('İş modu bu makinede yerelde açılmamış (node nerv-pc.mjs is-modu ac). Salt okunur çalışmak için Nerv Ayarlar\'dan iş modunu kapat.');
-          const dirs = dirCheck(cfg.workDirs || [], { helperDir });
+          // Gelistirme isinde yerel onay, repo klasoru kurulurken (EVET) verilmistir
+          if (cfg.workMode !== true && !local.devDir) throw new Error('İş modu bu makinede yerelde açılmamış (node nerv-pc.mjs is-modu ac). Salt okunur çalışmak için Nerv Ayarlar\'dan iş modunu kapat.');
+          const dirs = dirCheck(local.devDir ? [local.devDir] : (cfg.workDirs || []), { helperDir });
           const problem = settingsCheck();
           if (problem) throw new Error(problem);
-          gate = await startGate(job, { workDirs: dirs, helperDir, beyinDir: cfg.beyinDir || null, created: new Set() }, [...(action.rules || [])].filter((k) => /^(Bash|Read|Edit|Write|WebFetch)\(/.test(k)), audit, action.trust === 'rahat' ? 'rahat' : 'dikkatli');
+          gate = await startGate(job, { workDirs: dirs, helperDir, beyinDir: cfg.beyinDir || null, dev: !!local.devDir, created: new Set() }, [...(action.rules || [])].filter((k) => /^(Bash|Read|Edit|Write|WebFetch)\(/.test(k)), audit, action.trust === 'rahat' ? 'rahat' : 'dikkatli');
           const mcpConfig = { mcpServers: { nervizin: { command: process.execPath, args: [path.join(HERE, 'izin-mcp.mjs')], env: { NERV_IZIN_PORT: String(gate.port), NERV_IZIN_TOKEN: gate.token } } } };
           args = [...claudeWorkArgs({ prompt: action.prompt, resume: action.resume, memory: action.memory, workDirs: dirs, beyinDir: cfg.beyinDir || null, mcpConfig })];
           cwd = dirs[0];

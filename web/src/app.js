@@ -844,7 +844,7 @@ setInterval(async () => {
       log('nerv', text);
       await speak(text);
     }
-    if (done.length) setOrb('listening', listeningText());
+    if (done.length || dev.length) setOrb('listening', listeningText());
   } catch { /* sonra tekrar denenir */ }
 }, 20000);
 
@@ -852,8 +852,13 @@ setInterval(async () => {
 setInterval(async () => {
   if (state.mode !== 'listen' || state.speaking || !state.password) return;
   try {
-    const { done = [] } = await api('/api/beyin/announce');
+    const { done = [], dev = [] } = await api('/api/beyin/announce');
     if (done.length) panels?.refresh('projeler');
+    if (dev.length) panels?.refresh('gelistirme');
+    for (const text of dev) {
+      log('nerv', text);
+      await speak(text);
+    }
     for (const t of done) {
       const text = `${t.proje} projesi görevi tamamladı: ${t.baslik}. ${t.sonuc || ''}`.trim();
       log('nerv', text);
@@ -1056,6 +1061,10 @@ function runActions(actions) {
     }
     if (a.type === 'trendyol') {
       panels?.refresh('trendyol');
+      continue;
+    }
+    if (a.type === 'dev') {
+      panels?.refresh('gelistirme');
       continue;
     }
     if (a.type === 'speak') continue; // "detay ver": sinirsiz okuma isareti (sendToBrain'de)

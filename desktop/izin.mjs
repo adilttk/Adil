@@ -21,7 +21,11 @@ export function forbiddenPath(p, ctx) {
   if (ctx.helperDir && inside(p, ctx.helperDir)) return 'Nerv yardımcısının kendi dosyaları';
   if (/\\\.claude(\\|$)/.test(n) || /\\\.mcp\.json$/.test(n) || /\\claude_desktop_config\.json$/.test(n)) return 'Claude izin/ayar dosyaları';
   if (/\\\.ssh(\\|$)/.test(n) || /\\\.aws(\\|$)/.test(n) || /\\\.azure(\\|$)/.test(n) || /\\\.gnupg(\\|$)/.test(n) || /\\\.git-credentials$/.test(n) || /\\\.npmrc$/.test(n)) return 'kimlik bilgisi dosyaları';
+  // Sirlar: ortam dosyalari, wrangler girisi, GitHub CLI belirteci (gelistirme isinde de okunamaz)
+  if (/\\\.env(\.[\w.-]+)?$/.test(n) || /\\\.dev\.vars(\.[\w.-]+)?$/.test(n) || /\\\.wrangler\\config(\\|$)/.test(n) || /\\\.config\\\.wrangler(\\|$)/.test(n) || /\\xdg\.config\\\.wrangler(\\|$)/.test(n) || /\\(github cli|gh)\\hosts\.yml$/.test(n)) return 'gizli bilgi dosyaları (.env, .dev.vars, wrangler/GitHub girişi)';
   if (/\\nervpc(\\|$)/.test(n) || /\\nerv-pc\.(mjs|log)$/.test(n) || /\\kopru\.mjs$/.test(n) || /\\izin(-mcp)?\.mjs$/.test(n)) return 'Nerv yardımcısının kendi dosyaları';
+  // Gelistirme isinde .git ici (hook, uzak adres) yasak: yayinda yardimcinin calistirdigi git'i degistiremesin
+  if (ctx.dev && /\\\.git(\\|$)/.test(n)) return 'git iç dosyaları (hook, uzak adres)';
   if (/\\windows\\system32\\(config|drivers\\etc)/.test(n)) return 'sistem dosyaları';
   return null;
 }
@@ -33,6 +37,7 @@ const CMD_FORBIDDEN = [
   [/set-mppreference|add-mppreference|disablerealtimemonitoring|windefend|\bmpcmdrun\b|tamperprotection/i, 'güvenlik yazılımını değiştirme'],
   [/netsh\s+(adv)?firewall\s+.*\b(off|disable)\b|set-netfirewallprofile\b.*-enabled\s+(false|0)/i, 'güvenlik duvarını kapatma'],
   [/nervpc|nerv-pc|kopru\.mjs|izin(-mcp)?\.mjs|x-nerv-device/i, 'Nerv yardımcısının kendi dosyaları'],
+  [/(^|[\s'"=\\/])\.(env|dev\.vars)(\.[\w.-]+)?($|[\s'";|&)])|[\\/]\.wrangler[\\/]config|[\\/]\.config[\\/]\.wrangler|hosts\.yml|wrangler(\.cmd)?\s+(secret|login|logout|whoami)\b|\bgh\s+auth\s+token/i, 'gizli bilgi dosyaları / giriş belirteçleri'],
   [/[\\/]\.claude[\\/]|\.claude\.json|\.credentials\.json|\.mcp\.json|claude\s+config|--dangerously|permission-mode|bypasspermissions/i, 'Claude izin ayarları'],
   [/\b(vssadmin|wbadmin)\b.*\bdelete\b|\bbcdedit\b|\bcipher\s+\/w/i, 'yedek/önyükleme silme'],
 ];
@@ -134,6 +139,8 @@ export function classifyCommand(cmd, ctx = {}) {
 
 // ---- Araclar ----------------------------------------------------------------
 
+const DEV_FORBIDDEN = /\bwrangler(\.cmd)?\s+(deploy|publish|rollback|versions|deployments|secret|delete|d1|kv|r2)\b|\bgit\s+(push|commit|checkout|switch|reset|rebase|merge|branch|tag|remote|config|revert|stash|cherry-pick|worktree)\b|\bnpm\s+publish\b|(^|[\s'"=\\/])\.git([\\/]|\s|$)|hookspath/i;
+
 /**
  * Bir arac cagrisini siniflandirir.
  * ctx: { workDirs: string[], helperDir, created: Set<string> (bu oturumda Claude'un olusturdugu dosyalar), exists(p) }
@@ -188,6 +195,8 @@ export function classify(tool, input = {}, ctx = {}) {
       return res('sor', 'çalışma klasörü dışına yazma', 'Klasör dışında yeni dosya', p, `Write(${path.dirname(norm(p))})`);
     }
     case 'Bash': case 'PowerShell': {
+      // Gelistirme isinde yayin, geri alma, push, commit ve dal degistirme Nerv'in isidir: Claude yapamaz
+      if (ctx.dev && DEV_FORBIDDEN.test(String(input.command || ''))) return res('yasak', 'geliştirme işinde yayın / push / commit / dal değiştirme yalnızca Nerv\'in onayıyla yapılır', 'Komut çalıştırma', input.command);
       const r = classifyCommand(input.command, { workDirs: dirs });
       return res(r.tier, r.reason, 'Komut çalıştırma', input.command, r.key);
     }

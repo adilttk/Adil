@@ -294,3 +294,9 @@ body.compact .hud-top #hud-clock { display: none; }
 [data-theme=sade] .state-line { font-size: 16px; }
 [data-theme=sade] .log li { font-size: 19px; }
 @media (min-width: 1000px) { .core-wrap { min-height: 0; } }
+.danger { color: var(--bad); }
+.mini-btn.danger { border-color: var(--bad); }
+.dev-approval { border: 1px solid var(--line); padding: 8px; margin: 6px 0; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.dev-approval > div { flex-basis: 100%; }
+.dev-bar { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 6px; }
+.dev-diff { max-height: 340px; overflow: auto; }

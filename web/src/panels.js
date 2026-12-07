@@ -18,6 +18,7 @@ export const TYPES = {
   hafiza: 'Hafıza',
   trendyol: 'Trendyol',
   kopru: 'Claude köprüsü',
+  gelistirme: 'Geliştirme',
   web: 'Web sayfası',
   bos: 'Boş',
 };
@@ -130,6 +131,7 @@ export function initPanels(ctx) {
       case 'hafiza': return poll(body, 120000, hafiza);
       case 'trendyol': return poll(body, 60000, (b) => ctx.trendyolPanel(b));
       case 'kopru': return pollKeep(body, 20000, (b) => ctx.bridgePanel(b));
+      case 'gelistirme': return pollKeep(body, 5000, gelistirme);
       case 'web': return web(body, cfg, title);
       default: body.append(el('p', 'note', 'Boş panel. Köşeden içerik seç.'));
         return null;
@@ -254,6 +256,82 @@ export function initPanels(ctx) {
     const ul = el('ul', 'plain');
     for (const l of s.log.slice(-4).reverse()) ul.append(el('li', l.ok ? '' : 'bad', `${l.t.slice(-5)} ${l.ok ? '✓' : '✗'} ${l.message}`));
     body.replaceChildren(el('div', on ? 'pill ok' : 'pill', !s.paired ? 'Bağlı değil' : on ? 'Bağlı' : 'Çevrimdışı'), ul);
+  }
+
+  // Nerv'in kendini gelistirmesi: durum, degisen dosyalar (guvenlik dosyalari kirmizi), testler, onay dugmeleri.
+  const DEV_STATUS = {
+    calisiyor: 'Çalışıyor', hazir: 'Yayına hazır', basarisiz: 'Başarısız', 'onay-bekliyor': 'Onay bekliyor',
+    yayinlaniyor: 'Yayınlanıyor', yayinlandi: 'Yayında', 'geri-aliniyor': 'Geri alınıyor', 'geri-alindi': 'Geri alındı',
+    iptal: 'İptal edildi', 'degisiklik-yok': 'Değişiklik yok',
+  };
+  async function gelistirme(body) {
+    const { dev } = await ctx.api('/api/dev');
+    if (!dev) { body.replaceChildren(el('p', 'note', 'Henüz geliştirme yok. "Nerv, kendini geliştir: …" de. Kurulum: GELISTIRME.md')); return null; }
+    const out = [];
+    const ok = ['hazir', 'yayinlandi', 'geri-alindi'].includes(dev.status);
+    const head = el('div');
+    head.append(el('span', `pill ${ok ? 'ok' : dev.status === 'basarisiz' ? 'bad' : ''}`, DEV_STATUS[dev.status] || dev.status));
+    head.append(el('span', 'note', ` ${dev.pc || ''} · ${dev.branch || ''}${dev.phase && dev.status === 'calisiyor' ? ` · ${dev.phase}` : ''}`));
+    out.push(head);
+    for (const p of (dev.prompts || []).slice(-3)) out.push(el('div', 'note', `İstek: ${p}`));
+    if (dev.error) out.push(el('div', 'bad', dev.error));
+    const btn = (label, fn, cls = 'mini-btn') => {
+      const b = el('button', cls, label);
+      b.addEventListener('click', async () => {
+        b.disabled = true;
+        try { const r = await fn(); if (r?.say) { ctx.speak(r.say); } } catch (e) { ctx.speak(e.message); }
+        render();
+      });
+      return b;
+    };
+    const post = (path, data = {}) => ctx.api(path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(data) });
+    if (dev.approval) {
+      const a = dev.approval;
+      const box = el('div', 'dev-approval');
+      box.append(el('b', '', a.kind === 'yayin' ? 'Yayın onayı' : 'Geri alma onayı'));
+      if (a.screenOnly) box.append(el('div', 'danger', 'Güvenlik dosyaları değişti: yalnızca bu düğmeyle onaylanır, sesle olmaz.'));
+      if (a.kind === 'yayin' && dev.summary) box.append(el('div', 'note', `Notlar: ${dev.summary}`));
+      box.append(btn('Onayla', () => post('/api/dev/decide', { id: a.id, ok: true }), a.screenOnly ? 'mini-btn danger' : 'mini-btn'), btn('Reddet', () => post('/api/dev/decide', { id: a.id, ok: false })));
+      out.push(box);
+    }
+    if (dev.files?.length) {
+      const sec = new Set(dev.security || []);
+      if (sec.size) out.push(el('div', 'danger', `Güvenlik dosyaları değişti (${sec.size})`));
+      const ul = el('ul', 'plain dev-files');
+      for (const f of dev.files.slice(0, 40)) ul.append(el('li', sec.has(f) ? 'danger' : '', f));
+      if (dev.files.length > 40) ul.append(el('li', 'note', `… ${dev.files.length - 40} dosya daha`));
+      out.push(ul);
+    }
+    if (dev.tests || dev.build) {
+      const t = el('div');
+      t.append(el('span', `pill ${dev.tests?.ok ? 'ok' : 'bad'}`, dev.tests?.ok ? 'Testler geçti' : 'Testler geçmedi'), el('span', '', ' '), el('span', `pill ${dev.build?.ok ? 'ok' : 'bad'}`, dev.build?.ok ? 'Derleme tamam' : 'Derleme olmadı'));
+      out.push(t);
+      if (!dev.tests?.ok && dev.tests?.tail) out.push(el('pre', 'br-cmd', dev.tests.tail.slice(-800)));
+      if (!dev.build?.ok && dev.build?.tail) out.push(el('pre', 'br-cmd', dev.build.tail.slice(-600)));
+    }
+    if (dev.summary && !dev.approval) out.push(el('div', 'note', dev.summary));
+    if (dev.stat) out.push(el('pre', 'br-cmd', dev.stat.split('\n').slice(-6).join('\n')));
+    if (dev.status === 'calisiyor' && dev.log) out.push(el('pre', 'br-live', dev.log.slice(-1200)));
+    if (dev.published) out.push(el('div', 'note', `Son yayın: ${new Date(dev.published.at).toLocaleString('tr-TR')} · sürüm ${String(dev.published.newVersion || '?').slice(0, 8)} (önceki ${String(dev.published.prevVersion || '?').slice(0, 8)})`));
+    const bar = el('div', 'dev-bar');
+    if (dev.status === 'hazir') bar.append(btn('Yayınla', () => post('/api/dev/publish')));
+    if (dev.published && !dev.approval && dev.status === 'yayinlandi') bar.append(btn('Geri al', () => post('/api/dev/rollback')));
+    if (['calisiyor', 'hazir', 'basarisiz', 'onay-bekliyor', 'degisiklik-yok'].includes(dev.status)) bar.append(btn('İptal', () => post('/api/dev/cancel')));
+    if (dev.files?.length) {
+      const pre = el('pre', 'br-cmd dev-diff');
+      pre.hidden = true;
+      const b = el('button', 'link mini-btn', 'Farkı gör');
+      b.addEventListener('click', async () => {
+        if (!pre.hidden) { pre.hidden = true; return; }
+        try { pre.textContent = (await ctx.api('/api/dev/diff')).diff || '(fark yok)'; } catch (e) { pre.textContent = e.message; }
+        pre.hidden = false;
+      });
+      bar.append(b);
+      out.push(bar, pre);
+    } else out.push(bar);
+    body.replaceChildren(...out);
+    function render() { gelistirme(body).catch(() => {}); }
+    return null;
   }
 
   function notlar(body) {

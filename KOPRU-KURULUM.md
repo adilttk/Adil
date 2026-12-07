@@ -138,6 +138,10 @@ raporları değiştirme ya da düzenleme **yasak** kademesindedir.
 Denenmeyenler: gerçek Google Drive masaüstü klasörüne görev yazılması bu makinede denenmedi (Adil'in Drive'ına deneme dosyası
 bırakılmasın diye). Yazma, geçici klasörde ve sahte Drive ile test edildi; klasör bulma bu makinede gerçek klasörü buldu.
 
+## Nerv'i konuşarak geliştirme
+
+"Nerv, kendini geliştir: …", "yayınla", "geri al": kurulum ve güvenlik modeli **GELISTIRME.md** dosyasında.
+
 ## Güncelleme (yardımcı 1.0 ve sonrası)
 
 Yardımcı kendiliğinden güncellenmez. İki yol var; ikisinde de dosyalar **yalnızca Nerv'in kendi sitesinden**
