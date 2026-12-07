@@ -17,6 +17,7 @@ export const TYPES = {
   raporlar: 'Raporlar',
   hafiza: 'Hafıza',
   trendyol: 'Trendyol',
+  kopru: 'Claude köprüsü',
   web: 'Web sayfası',
   bos: 'Boş',
 };
@@ -128,6 +129,7 @@ export function initPanels(ctx) {
       case 'raporlar': return poll(body, 60000, raporlar);
       case 'hafiza': return poll(body, 120000, hafiza);
       case 'trendyol': return poll(body, 60000, (b) => ctx.trendyolPanel(b));
+      case 'kopru': return pollKeep(body, 20000, (b) => ctx.bridgePanel(b));
       case 'web': return web(body, cfg, title);
       default: body.append(el('p', 'note', 'Boş panel. Köşeden içerik seç.'));
         return null;
@@ -143,6 +145,23 @@ export function initPanels(ctx) {
     tick();
     const t = setInterval(tick, ms);
     return () => { alive = false; clearInterval(t); };
+  }
+
+  /** poll gibi; fn kendi temizligini dondurur, yazi kutusu odaktayken yenilemez. */
+  function pollKeep(body, ms, fn) {
+    let alive = true;
+    let clean = null;
+    const tick = async () => {
+      if (!alive || body.contains(document.activeElement)) return;
+      try {
+        const next = await fn(body);
+        clean?.();
+        clean = next || null;
+      } catch (e) { body.replaceChildren(el('p', 'note', e.message)); }
+    };
+    tick();
+    const t = setInterval(tick, ms);
+    return () => { alive = false; clearInterval(t); clean?.(); };
   }
 
   function gundem(body, title) {

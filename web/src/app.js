@@ -12,6 +12,7 @@ import { isOwnVoice, bargeTracker, isLowRumble } from './turns.js';
 import { initPanels, slotFrom, TYPES } from './panels.js';
 import { createMouth, splitSentences } from './voice.js';
 import { initTrendyol } from './trendyol-ui.js';
+import { initBridge } from './bridge-ui.js';
 
 const $ = (id) => document.getElementById(id);
 const store = {
@@ -98,7 +99,12 @@ const trendyol = initTrendyol({
   refreshPanels: () => panels?.refresh('trendyol'),
   openSettings: () => { $('open-settings').click(); setTimeout(() => $('set-ty').scrollIntoView({ behavior: 'smooth' }), 50); },
 });
-const CONTENT_ALIASES = { magaza: 'trendyol', siparis: 'trendyol', siparisler: 'trendyol', hafizam: 'hafiza', altin: 'doviz', kur: 'doviz', dolar: 'doviz', site: 'web', sayfa: 'web', chrome: 'web', arastirmalar: 'arastirma', proje: 'projeler', rapor: 'raporlar', drive: 'raporlar', gecmis: 'sohbet', konusma: 'sohbet', not: 'notlar', bilgisayarim: 'bilgisayar', butce: 'harcama', saat: 'saat' };
+const bridge = initBridge({
+  $, api, log,
+  speak: (t) => speak(t),
+  refreshPanels: () => panels?.refresh('kopru'),
+});
+const CONTENT_ALIASES = { claude: 'kopru', koprusu: 'kopru', claudekoprusu: 'kopru', magaza: 'trendyol', siparis: 'trendyol', siparisler: 'trendyol', hafizam: 'hafiza', altin: 'doviz', kur: 'doviz', dolar: 'doviz', site: 'web', sayfa: 'web', chrome: 'web', arastirmalar: 'arastirma', proje: 'projeler', rapor: 'raporlar', drive: 'raporlar', gecmis: 'sohbet', konusma: 'sohbet', not: 'notlar', bilgisayarim: 'bilgisayar', butce: 'harcama', saat: 'saat' };
 function contentFrom(s) {
   const t = String(s || '').toLocaleLowerCase('tr').replace(/ğ/g, 'g').replace(/ü/g, 'u').replace(/ş/g, 's').replace(/ı/g, 'i').replace(/ö/g, 'o').replace(/ç/g, 'c').replace(/[^a-z]/g, '');
   if (TYPES[t]) return t;
@@ -314,6 +320,7 @@ function afterAuth() {
       openAgenda: () => { show('agenda'); loadAgenda(); },
       openReport,
       trendyolPanel: (b) => trendyol.panel(b),
+      bridgePanel: (b) => bridge.panel(b),
       openMemory: () => { $('open-settings').click(); setTimeout(() => $('set-kb').scrollIntoView({ behavior: 'smooth' }), 50); },
     });
   } else {
@@ -842,6 +849,10 @@ function runActions(actions) {
       panels?.refresh('trendyol');
       continue;
     }
+    if (a.type === 'bridge') {
+      bridge.onAction(a);
+      continue;
+    }
     if (a.type === 'report') {
       openReport(a.id, a.source);
       continue;
@@ -1284,17 +1295,37 @@ $('set-kb-clear').addEventListener('click', async () => {
 });
 
 
-/** Ayarlar: bilgisayar yardimcisinin durumu. */
+/** Ayarlar: eslesen makineler (ev bilgisayari, bulut sunucu...) ve etkin olan. */
 async function showPc() {
   try {
     const s = await api('/api/pc');
-    const ago = s.seenAt ? Math.round((Date.now() - s.seenAt) / 1000) : null;
-    $('set-pc-info').textContent = !s.paired ? 'Bağlı değil.' : ago === null ? 'Anahtar oluşturuldu, bilgisayar henüz bağlanmadı.' : ago < 90 ? 'Bağlı.' : `Son görülme: ${new Date(s.seenAt).toLocaleString('tr-TR')}`;
+    $('set-pc-info').textContent = !s.paired ? 'Bağlı makine yok.' : s.devices.length > 1 ? 'Komutlar ve Claude köprüsü "etkin" seçilen makineye gider.' : '';
     $('set-pc-unpair').hidden = !s.paired;
-    $('set-pc-pair').textContent = s.paired ? 'Yeni anahtar oluştur (eskisi geçersiz olur)' : 'Cihaz anahtarı oluştur';
+    $('set-pc-devices').replaceChildren(...s.devices.map((d) => {
+      const li = document.createElement('li');
+      const pick = document.createElement('input');
+      pick.type = 'radio';
+      pick.name = 'pc-active';
+      pick.checked = !!d.active;
+      pick.title = 'Etkin makine';
+      pick.addEventListener('change', async () => { try { await api('/api/pc/active', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ id: d.id }) }); } catch (err) { $('set-pc-info').textContent = err.message; } showPc(); bridge.showSettings(); panels?.refresh('kopru'); panels?.refresh('bilgisayar'); });
+      const name = document.createElement('span');
+      const state = d.seenAt === null ? 'henüz bağlanmadı' : d.online ? 'bağlı' : `son görülme ${new Date(d.seenAt).toLocaleString('tr-TR')}`;
+      name.textContent = ` ${d.name} · ${state}${d.bridge?.ready ? ` · köprü klasörü: ${d.bridge.dir}` : ''}${d.active ? ' · etkin' : ''} `;
+      const del = document.createElement('button');
+      del.className = 'link mini-btn';
+      del.textContent = 'Kaldır';
+      del.addEventListener('click', async () => {
+        if (!confirm(`"${d.name}" bağlantısı kaldırılsın mı? O makine artık komut almaz.`)) return;
+        try { await api(`/api/pc?id=${encodeURIComponent(d.id)}`, { method: 'DELETE' }); } catch (err) { $('set-pc-info').textContent = err.message; }
+        showPc();
+      });
+      li.append(pick, name, del);
+      return li;
+    }));
     $('set-pc-log').replaceChildren(...s.log.slice().reverse().map((l) => {
       const li = document.createElement('li');
-      li.textContent = `${l.t} ${l.ok ? '✓' : '✗'} ${l.message}`;
+      li.textContent = `${l.t} ${l.pc ? `[${l.pc}] ` : ''}${l.ok ? '✓' : '✗'} ${l.message}`;
       return li;
     }));
   } catch (err) {
@@ -1303,17 +1334,18 @@ async function showPc() {
 }
 $('set-pc-pair').addEventListener('click', async () => {
   try {
-    const { key } = await api('/api/pc/pair', { method: 'POST' });
+    const name = $('set-pc-name').value.trim();
+    const { key, device } = await api('/api/pc/pair', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name }) });
     $('set-pc-key').textContent = key;
     $('set-pc-key').hidden = false;
-    $('set-pc-info').textContent = 'Bu anahtarı kur.bat sorduğunda yapıştır. Bir daha gösterilmez.';
-    $('set-pc-unpair').hidden = false;
+    await showPc();
+    $('set-pc-info').textContent = `"${device.name}" için anahtar: kur.bat sorduğunda yapıştır. Bir daha gösterilmez. Aynı adla yeniden oluşturursan o makinenin eski anahtarı geçersiz olur.`;
   } catch (err) {
     $('set-pc-info').textContent = err.message;
   }
 });
 $('set-pc-unpair').addEventListener('click', async () => {
-  if (!confirm('Bilgisayar yardımcısının bağlantısı kaldırılsın mı? Bilgisayar artık komut almaz.')) return;
+  if (!confirm('Tüm makinelerin bağlantısı kaldırılsın mı? Hiçbiri artık komut almaz.')) return;
   try {
     await api('/api/pc', { method: 'DELETE' });
     $('set-pc-key').hidden = true;
@@ -1326,6 +1358,7 @@ $('set-pc-unpair').addEventListener('click', async () => {
 $('open-settings').addEventListener('click', () => {
   showSpend();
   showPc();
+  bridge.showSettings();
   showDrive();
   showTts();
   showKb();

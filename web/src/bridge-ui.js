@@ -1,0 +1,178 @@
+// Claude koprusu (sayfa): canli cevabi kisa araliklarla okur, ilk cumleyi hemen seslendirir,
+// tam cevabi "Claude koprusu" panelinde gosterir. Ayarlar'daki kopru bolumu de burada.
+
+const READ_MS = 600;
+const SPOKEN_MAX = 260; // sesli okunacak en uzun kisim; gerisi panelde
+
+const el = (tag, cls, text) => {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text != null) e.textContent = text;
+  return e;
+};
+
+/** Metnin ilk tam cumlesi (ya da iki kisa cumlesi). Cumle bitmediyse null. */
+export function firstSpoken(text, done = false) {
+  const t = String(text || '').replace(/```[\s\S]*?(```|$)/g, ' ').replace(/[#*_`>|]/g, '').replace(/\s+/g, ' ').trim();
+  const re = /[.!?…](?=\s|$)/g;
+  let end = -1;
+  let m;
+  while ((m = re.exec(t))) {
+    if (m.index + 1 >= 25) { end = m.index + 1; break; }
+  }
+  if (end < 0) return done && t ? t.slice(0, SPOKEN_MAX) : null;
+  let s = t.slice(0, end);
+  // ilk cumle cok kisaysa ikincisini de al
+  if (s.length < 60) {
+    const next = t.slice(end).match(/^\s*[^.!?…]+[.!?…](?=\s|$)/);
+    if (next && s.length + next[0].length <= SPOKEN_MAX) s += next[0];
+  }
+  return s.length > SPOKEN_MAX ? `${s.slice(0, SPOKEN_MAX - 1).replace(/\s+\S*$/, '')}…` : s;
+}
+
+export function initBridge({ $, api, log, speak, refreshPanels }) {
+  const live = { id: null, q: '', text: '', status: null, error: null, spoken: false };
+  let timer = null;
+  let status = null;
+  const listeners = new Set();
+  const notify = () => { for (const f of listeners) f(); };
+
+  async function tick() {
+    if (!live.id) return;
+    try {
+      const r = await api(`/api/bridge/read?id=${live.id}&from=${live.text.length}`);
+      if (r.status === 'missing') { stopPolling(); return; }
+      live.text += r.text || '';
+      live.status = r.status;
+      live.error = r.error || null;
+      const done = r.status !== 'running' && r.status !== 'queued';
+      if (!live.spoken && live.text) {
+        const s = firstSpoken(live.text, done);
+        if (s) { live.spoken = true; speak(s); }
+      }
+      notify();
+      if (done) {
+        stopPolling();
+        if (r.status === 'done') log('nerv', `Claude: ${live.text}`);
+        else if (r.status === 'error') { log('err', `Claude köprüsü: ${live.error}`); if (!live.spoken) speak(`Claude cevap veremedi: ${live.error}`); }
+        status = null;
+        refreshPanels();
+        return;
+      }
+    } catch { /* ag hatasi: sonra tekrar */ }
+    timer = setTimeout(tick, READ_MS);
+  }
+
+  function stopPolling() { clearTimeout(timer); timer = null; }
+
+  function follow(id, q = '') {
+    stopPolling();
+    Object.assign(live, { id, q, text: '', status: 'queued', error: null, spoken: false });
+    notify();
+    refreshPanels();
+    timer = setTimeout(tick, 300);
+  }
+
+  async function ask(text, fresh = false) {
+    const { job } = await api('/api/bridge/ask', { method: 'POST', body: JSON.stringify({ text, fresh }), headers: { 'content-type': 'application/json' } });
+    log('me', `Claude'a: ${text}`);
+    follow(job.id, job.q);
+  }
+
+  async function cancel() {
+    await api('/api/bridge/cancel', { method: 'POST' });
+    if (live.id) live.status = 'cancelled';
+    stopPolling();
+    notify();
+    refreshPanels();
+  }
+
+  async function newTopic() {
+    await api('/api/bridge/new', { method: 'POST' });
+    Object.assign(live, { id: null, q: '', text: '', status: null, error: null, spoken: false });
+    status = null;
+    refreshPanels();
+  }
+
+  /** Nerv cevabindaki {type:'bridge'} eylemi. */
+  function onAction(a) {
+    if (a.id) follow(a.id);
+    else { if (a.stop) { live.status = 'cancelled'; stopPolling(); } status = null; refreshPanels(); }
+  }
+
+  const LABEL = { queued: 'sıraya alındı', running: 'yazıyor…', done: 'bitti', error: 'hata', cancelled: 'durduruldu' };
+
+  async function panel(body) {
+    status = await api('/api/bridge');
+    // Sayfa yenilendiyse calisan isi yakala
+    if (status.job && !live.id && (status.job.status === 'running' || status.job.status === 'queued')) follow(status.job.id, status.job.q);
+    const s = status;
+    const head = el('div', 'br-head');
+    head.append(
+      el('span', s.online ? 'pill ok' : 'pill bad', !s.paired ? 'Yardımcı yok' : s.online ? `Bağlı · ${s.device || ''}` : `Çevrimdışı · ${s.device || ''}`),
+      el('span', 'pill', s.ready ? `Klasör: ${s.dir}` : 'Klasör seçilmedi'),
+      ...(s.settings.mode ? [el('span', 'pill ok', 'Köprü modu')] : []),
+    );
+    const out = el('div', 'br-live');
+    const meta = el('div', 'note');
+    const render = () => {
+      if (!live.id) { out.textContent = s.job?.text || 'Henüz soru yok. "Nerv, Claude\'a sor: ..." de ya da aşağıya yaz.'; meta.textContent = s.job ? `${s.job.q} · ${LABEL[s.job.status] || ''}` : ''; return; }
+      out.textContent = live.text || (live.status === 'queued' ? 'Bilgisayardaki Claude\'a iletiliyor…' : '');
+      meta.textContent = `${live.q || s.job?.q || ''} · ${LABEL[live.status] || ''}${live.error && live.error !== 'durduruldu' ? `: ${live.error}` : ''}`;
+      out.scrollTop = out.scrollHeight;
+    };
+    render();
+    listeners.add(render);
+
+    const form = el('form', 'br-ask');
+    const input = el('input');
+    input.placeholder = 'Claude\'a yaz…';
+    input.maxLength = 4000;
+    const send = el('button', 'primary', 'Sor');
+    const stop = el('button', '', 'Durdur');
+    stop.type = 'button';
+    const fresh = el('button', '', 'Yeni konu');
+    fresh.type = 'button';
+    form.append(input, send, stop, fresh);
+    form.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const t = input.value.trim();
+      if (!t) return;
+      try { await ask(t); input.value = ''; } catch (err) { meta.textContent = err.message; }
+    });
+    stop.addEventListener('click', () => cancel().catch((err) => { meta.textContent = err.message; }));
+    fresh.addEventListener('click', () => newTopic().catch((err) => { meta.textContent = err.message; }));
+
+    const hist = el('details', 'note br-hist');
+    hist.append(el('summary', '', `Geçmiş (${s.history.length})`));
+    for (const h of s.history) {
+      const d = el('details');
+      d.append(el('summary', '', `${new Date(h.at).toLocaleString('tr-TR', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' })} · ${h.q.slice(0, 80)}`), el('div', 'br-ans', h.a || h.error || ''));
+      hist.append(d);
+    }
+    body.replaceChildren(head, meta, out, form, hist, el('p', 'note', `Claude aboneliğinle çalışır; Nerv'in aylık bütçesinden düşmez.${s.session ? ' Konuşma sürüyor.' : ''}`));
+    return () => listeners.delete(render);
+  }
+
+  // ---- Ayarlar ----
+  async function showSettings() {
+    try {
+      const s = await api('/api/bridge');
+      $('set-br-mode').checked = s.settings.mode;
+      $('set-br-memory').checked = s.settings.memory;
+      $('set-br-info').textContent = !s.paired ? 'Önce bilgisayar yardımcısını eşleştir.' : !s.online ? `Etkin makine (${s.device}) şu an bağlı değil.` : s.ready ? `Etkin makine: ${s.device}, klasör: ${s.dir}.` : `Etkin makine (${s.device}) bağlı ama köprü klasörü seçilmemiş; KOPRU-KURULUM.md.`;
+    } catch (err) {
+      $('set-br-info').textContent = err.message;
+    }
+  }
+  const save = async () => {
+    try {
+      await api('/api/bridge/settings', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ mode: $('set-br-mode').checked, memory: $('set-br-memory').checked }) });
+      refreshPanels();
+    } catch (err) { $('set-br-info').textContent = err.message; }
+  };
+  $('set-br-mode').addEventListener('change', save);
+  $('set-br-memory').addEventListener('change', save);
+
+  return { panel, onAction, ask, cancel, showSettings, busy: () => !!timer };
+}

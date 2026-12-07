@@ -173,3 +173,17 @@ body.compact .hud-top #hud-clock { display: none; }
 .kb-list .kb-kind { font-family: var(--mono); font-size: 11px; letter-spacing: .12em; text-transform: uppercase; color: var(--accent); border: 0; padding-top: 10px; }
 .kb-list .kb-text { color: var(--dim); white-space: pre-wrap; overflow-wrap: anywhere; }
 .kb-panel li { font-size: 13px; }
+
+/* Claude koprusu */
+.br-head { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 6px; }
+.br-live { white-space: pre-wrap; overflow-y: auto; max-height: 340px; min-height: 60px; border: 1px solid var(--line); padding: 8px 10px; margin: 6px 0; font-size: 14px; line-height: 1.45; }
+.panel.small .br-live { max-height: 120px; font-size: 13px; }
+.panel form.br-ask { display: flex; flex-direction: row; flex-wrap: wrap; gap: 6px; }
+.panel form.br-ask input { flex: 1 1 100%; height: auto; padding: 8px; }
+.panel form.br-ask button { flex: 1 1 auto; width: auto; padding: 8px 10px; }
+.br-hist { margin-top: 8px; }
+.br-hist details { margin: 4px 0; }
+.br-ans { white-space: pre-wrap; padding: 4px 0 4px 10px; color: var(--text); }
+.pcdev { margin: 0; padding-left: 0; list-style: none; font-size: 14px; }
+.pcdev li { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; padding: 2px 0; }
+.pcdev input[type=radio] { width: auto; }

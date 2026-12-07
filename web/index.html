@@ -187,11 +187,18 @@
       <button id="set-voice-test" class="primary">Dinle</button>
     </div>
     <div class="col">
-      <span>Bilgisayar yardımcısı<small>Bilgisayarına kurulan küçük program; Nerv'in program, klasör ve site açmasını, pencere taşımasını, sesi ve müziği ayarlamasını, ekranı kilitlemesini sağlar. Dosya silme, komut çalıştırma, yazı yazma kapalıdır. Kurulum: nerv klasöründeki desktop/kur.bat dosyasına çift tıkla. <b id="set-pc-info"></b></small></span>
+      <span>Bilgisayar yardımcısı<small>Bilgisayarına kurulan küçük program; Nerv'in program, klasör ve site açmasını, pencere taşımasını, sesi ve müziği ayarlamasını, ekranı kilitlemesini sağlar. Dosya silme, komut çalıştırma, yazı yazma kapalıdır. Kurulum: nerv klasöründeki desktop/kur.bat dosyasına çift tıkla. Birden çok makine (ev bilgisayarı, bulut sunucu) eşleşebilir; komutlar ve Claude köprüsü "etkin" seçilene gider. <b id="set-pc-info"></b></small></span>
+      <ul id="set-pc-devices" class="plain pcdev"></ul>
+      <label>Makine adı<input id="set-pc-name" type="text" autocomplete="off" maxlength="40" placeholder="Ev bilgisayarı, Bulut sunucu..."></label>
       <code id="set-pc-key" class="key" hidden></code>
       <button id="set-pc-pair">Cihaz anahtarı oluştur</button>
-      <button id="set-pc-unpair" hidden>Bilgisayar bağlantısını kaldır</button>
+      <button id="set-pc-unpair" hidden>Tüm makinelerin bağlantısını kaldır</button>
       <ol id="set-pc-log" class="note pclog"></ol>
+    </div>
+    <div class="col" id="set-br">
+      <span>Claude köprüsü<small>"Nerv, Claude'a sor: ..." dediğinde soru, etkin makinedeki Claude Code'a gider; cevap canlı olarak "Claude köprüsü" panelinde akar, ilk cümlesi sesli okunur. Claude yalnızca kurulumda seçilen tek klasörü okur; dosya değiştiremez, komut çalıştıramaz. Köprü senin Claude aboneliğinle çalışır, Nerv'in aylık 50 $ bütçesinden düşmez. Kurulum: nerv klasöründeki KOPRU-KURULUM.md. <b id="set-br-info"></b></small></span>
+      <label class="row"><span>Köprü modu<small>Açıkken "Nerv ..." diye sorduğun her şey Claude'a gider. Sesle: "Nerv, köprü modunu aç / kapat".</small></span><input type="checkbox" id="set-br-mode"></label>
+      <label class="row"><span>Yeni konuya hafıza özeti ekle<small>Her yeni köprü oturumunun başına "Adil hakkında" hafızasının özeti eklenir.</small></span><input type="checkbox" id="set-br-memory"></label>
     </div>
     <div class="col">
       <span>Google Drive raporları (salt okunur)<small>Nerv, Drive'daki "Nerv Raporlar" klasörünü yalnızca okur; değişen raporun farkını çıkarır ve kısa özetler. Hiçbir dosyaya yazmaz, silmez, paylaşmaz. Kurulum adımları: nerv klasöründeki DRIVE-KURULUM.md. Bilgiler yalnızca Nerv sunucusunda saklanır, bu sayfaya geri gösterilmez. <b id="set-drive-info"></b></small></span>
