@@ -70,6 +70,8 @@ export async function bridgeStatus(store) {
     job: job ? { id: job.id, q: job.q, text: job.text, status: job.status, error: job.error, at: job.at } : null,
     history: [...(hist || [])].reverse(),
     work: !!pc?.workMode,
+    trust: pc?.workMode && pc?.trust === 'rahat' ? 'rahat' : 'dikkatli',
+    version: pc?.bridge?.version || null,
     workLocal: !!pc?.bridge?.work,
     gitBash: typeof pc?.bridge?.gitBash === 'boolean' ? pc.bridge.gitBash : null,
     tools: (await store.get('bridge:tools')) || null,
@@ -166,7 +168,7 @@ export async function newTopic(store) {
 /** Yardimcinin acilista bildirdigi kopru bilgisi (klasor adi, hazir mi). */
 export function helloInfo(body = {}) {
   const b = body.bridge || {};
-  return { ready: !!b.ready, dir: b.dir ? String(b.dir).slice(0, 80) : null, work: b.work === true, workDirs: Array.isArray(b.workDirs) ? b.workDirs.slice(0, 5).map((d) => String(d).slice(0, 80)) : [], ...(typeof b.gitBash === 'boolean' ? { gitBash: b.gitBash } : {}), ...(b.platform ? { platform: String(b.platform).slice(0, 10) } : {}) };
+  return { ready: !!b.ready, dir: b.dir ? String(b.dir).slice(0, 80) : null, work: b.work === true, workDirs: Array.isArray(b.workDirs) ? b.workDirs.slice(0, 5).map((d) => String(d).slice(0, 80)) : [], ...(typeof b.gitBash === 'boolean' ? { gitBash: b.gitBash } : {}), ...(b.platform ? { platform: String(b.platform).slice(0, 10) } : {}), ...(b.version ? { version: String(b.version).replace(/[^0-9a-z.\-]/gi, '').slice(0, 20) } : {}) };
 }
 
 // ---- Sesli komutlar ----------------------------------------------------------

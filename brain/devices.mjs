@@ -98,6 +98,17 @@ export async function queuePc(store, actions) {
   return true;
 }
 
+/** Belirli bir makinenin kuyruguna eylem koyar (ornegin "yardimciyi guncelle"). */
+export async function queueTo(store, id, actions) {
+  const dev = (await devices(store)).find((d) => d.id === id);
+  if (!dev) throw new Error('Böyle bir makine yok.');
+  const now = Date.now();
+  const queue = ((await store.get(qkey(dev.id))) || []).filter((c) => now - c.at < PC_STALE_MS);
+  for (const action of actions) queue.push({ id: randomBytes(6).toString('hex'), at: now, action });
+  await store.set(qkey(dev.id), queue.slice(-20));
+  return dev;
+}
+
 /** Makinenin kendi kuyrugunu verir ve bosaltir. */
 export async function takeQueue(store, dev) {
   const queue = (await store.get(qkey(dev.id))) || [];

@@ -96,7 +96,7 @@ Kurulum makineden bağımsızdır: kullanıcı adı ya da yol sabit değildir. H
    - Git farklı bir yere kuruluysa Claude Code'un `settings.json` dosyasında `env` altına `CLAUDE_CODE_GIT_BASH_PATH` ile `bash.exe` yolunu yaz.
 2. Nerv › Ayarlar › Bilgisayar yardımcısı bölümünde makine adına "Bulut sunucu" yaz ve **Cihaz anahtarı oluştur**'a bas.
    Her makinenin anahtarı ayrıdır. Aynı adla yeniden oluşturursan yalnızca o makinenin eski anahtarı geçersiz olur.
-3. `desktop` klasörünü sunucuya kopyala. `kur.bat`'ı çalıştır, anahtarı yapıştır, köprü klasörünü seç.
+3. `desktop` klasörünü sunucuya kopyala. `kur.bat`'ı çalıştır, anahtarı yapıştır, köprü klasörünü seç. Sonraki güncellemeler için aşağıdaki **Güncelleme** bölümüne bak.
 4. Ayarlar'daki listede makinelerin yanındaki düğmeyle **etkin** olanı seç. Komutlar ve Claude köprüsü yalnızca etkin makineye gider.
 
 Sunucu için notlar:
@@ -107,6 +107,26 @@ Sunucu için notlar:
 - **Mikrofon:** Nerv sayfasını Uzak Masaüstü (RDP) oturumunun *içinde* açarsan mikrofon duyulmaz (RDP'de ses kaydı yönlendirmesi kapalıyken). Nerv sayfasını kendi bilgisayarında ya da telefonunda aç; işi sunucudaki yardımcı yapar.
 - **Günlüğü okumak:** `Get-Content -Encoding UTF8 "$env:LOCALAPPDATA\NervPC\nerv-pc.log" -Tail 50`. Yeni günlük dosyaları BOM'lu UTF-8 başlar; eski dosyada Türkçe harfler bozuk görünürse bu komutu kullan. Günlükte sorunun yalnızca ilk 80 karakteri tutulur.
 - **Girdi temizliği:** Kurulumda yazdığın klasör, anahtar ve makine adındaki baştaki/sondaki boşluk, tırnak, virgül ve noktalı virgül atılır (`C:\Isler,` → `C:\Isler`). Klasör yoksa oluşturmayı sorar, yol geçersizse yeniden sorar. Daha önce bozuk kaydedilmiş yol, yardımcı açılırken düzeltilir.
+
+## Güncelleme (yardımcı 1.0 ve sonrası)
+
+Yardımcı kendiliğinden güncellenmez. İki yol var; ikisinde de dosyalar **yalnızca Nerv'in kendi sitesinden**
+(`/yardimci/`) indirilir, her biri sitedeki listede yazan **SHA-256** özetiyle doğrulanır. Biri bile tutmazsa hiçbir
+dosya değişmez. Değişen dosyaların eskisi `%LOCALAPPDATA%\NervPC\onceki` klasörüne yedeklenir.
+
+- **Düğmeyle (yardımcı 1.0 ve sonrası):** Nerv › Ayarlar › Bilgisayar ve Claude köprüsü › **Yardımcıyı güncelle**.
+  Etkin makine yeni sürümü indirir, doğrular ve kendini yeniden başlatır. Claude işi sürerken güncellenmez.
+- **Sunucuda bir kez (1.0'dan eski yardımcı, ya da düğme çalışmazsa):** sunucuda PowerShell aç ve şunu yapıştır:
+
+  ```powershell
+  curl.exe -fsSL -o "$env:TEMP\guncelle.bat" https://nerv.ahmettetik-tr.workers.dev/yardimci/guncelle.bat; & "$env:TEMP\guncelle.bat"
+  ```
+
+  `guncelle.bat` yardımcıyı durdurur, dosyaları indirip doğrular, yardımcıyı yeniden başlatır. Kurulumdan sonra
+  `%LOCALAPPDATA%\NervPC\guncelle.bat` olarak da durur.
+
+Sürüm, Ayarlar'daki "Yardımcıyı güncelle" satırında görünür. Doğrulama, dosyaların yolda bozulmadığını ve listeyle
+aynı olduğunu gösterir; liste de aynı siteden geldiği için Nerv sitesinin kendisine güvenmeye dayanır.
 
 ## Denenmeyenler
 

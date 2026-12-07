@@ -7,10 +7,12 @@ import Anthropic from '@anthropic-ai/sdk';
 import { DriveError, driveStatus, saveDrive, authUrl, finishAuth, disconnectDrive, syncDrive, changesSpeech, readSpeech } from './drive.mjs';
 import { TtsError, ttsStatus, saveTts, synthesize } from './tts.mjs';
 import { TyError, TY_ASK_RE, tyStatus, saveTy, removeTy, tyTest, tySnapshot, snapshotText, takeAnnouncements, searchCategories, searchBrands, categoryAttributes, cargoProviders, listDrafts, getDraft, newDraft, updateDraft, deleteDraft, draftFromText, draftSpeech, missingFields, validateDraft, prepareSend, submitDraft, readLog, checkBatches, saveImage, loadImage } from './trendyol.mjs';
-import { devices, deviceFromRequest, pairDevice, removeDevice, setActive, queuePc, takeQueue, deviceHello, pcStatus, setWorkMode, removeRule, setTrust, activeDevice, isOnline } from './devices.mjs';
+import { devices, deviceFromRequest, pairDevice, removeDevice, setActive, queuePc, takeQueue, deviceHello, pcStatus, setWorkMode, removeRule, setTrust, activeDevice, isOnline, queueTo } from './devices.mjs';
+import { getPrefs, savePrefs } from './prefs.mjs';
 import { BridgeError, bridgeSettings, saveBridgeSettings, bridgeStatus, startBridge, bridgePart, bridgeRead, cancelBridge, newTopic, helloInfo, bridgeIntent, createApproval, approvalStatus, decideApproval, answerApproval, pendingApprovals, effectiveMode } from './bridge.mjs';
 import { KbError, getPending, setPending, kbContext, kbStatus, kbSettings, saveKbSettings, addItem, updateItem, addDoc, updateDoc, removeEntry, clearKb, exportKb, loadKb, docText } from './knowledge.mjs';
 import { voiceCut, speakable, DETAIL_RE } from './voicecut.mjs';
+import { fastReply } from './fastpath.mjs';
 
 const GROQ_BASE = () => globalThis.process?.env?.NERV_GROQ_BASE || 'https://api.groq.com/openai/v1';
 const HISTORY_TURNS = 40; // saklanan son mesaj sayisi
@@ -306,23 +308,38 @@ class UpstreamError extends Error {
   }
 }
 
+// Groq'un en hizli cok dilli modeli (Turkce dahil). Soguk baslangicta model listesi beklenmez;
+// model kalkmissa (400/404) listeden yenisi secilir.
+export const STT_DEFAULT = 'whisper-large-v3-turbo';
+export const STT_PROMPT = 'Nerv';
+
 async function transcribe(config, wavBytes) {
-  const model = config.sttModel || pickModel(await groqModels(config.groqKey), STT_PREFS);
-  if (!model) throw new Error('Groq hesabında konuşma tanıma modeli bulunamadı.');
+  const res = await sttRequest(config, wavBytes, config.sttModel || STT_DEFAULT);
+  if (res.ok) return ((await res.json()).text || '').trim();
+  const body = await res.text();
+  if (!config.sttModel && (res.status === 400 || res.status === 404) && /model/i.test(body)) {
+    const model = pickModel(await groqModels(config.groqKey), STT_PREFS);
+    if (!model) throw new Error('Groq hesabında konuşma tanıma modeli bulunamadı.');
+    const again = await sttRequest(config, wavBytes, model);
+    if (!again.ok) throw new UpstreamError('groq', again.status, await again.text());
+    return ((await again.json()).text || '').trim();
+  }
+  throw new UpstreamError('groq', res.status, body);
+}
+
+function sttRequest(config, wavBytes, model) {
   const form = new FormData();
   form.append('file', new Blob([wavBytes], { type: 'audio/wav' }), 'ses.wav');
   form.append('model', model);
   form.append('language', 'tr');
   form.append('temperature', '0');
   form.append('response_format', 'json');
-  form.append('prompt', 'Nerv, bugün neler var? Nerv ile konuşuyorum.');
-  const res = await fetch(`${GROQ_BASE()}/audio/transcriptions`, {
+  form.append('prompt', STT_PROMPT);
+  return fetch(`${GROQ_BASE()}/audio/transcriptions`, {
     method: 'POST',
     headers: { authorization: `Bearer ${config.groqKey}` },
     body: form,
   });
-  if (!res.ok) throw new UpstreamError('groq', res.status, await res.text());
-  return ((await res.json()).text || '').trim();
 }
 
 async function replyWithGroq(config, system, messages) {
@@ -776,6 +793,12 @@ async function converse(store, config, text, memory, screens = 1, { followUp = f
       return { reply: more, rest: more, actions: [{ type: 'speak', all: true }], notice: null, timing: { model: 0, tier: 'hafiza' } };
     }
   }
+  // Hizli yol: saat, tarih, selam, ayarlar modelsiz ve kopruye gitmeden aninda
+  const fast = fastReply(text);
+  if (fast && !(followUp && fast.greet)) {
+    await saveTurn(store, history, text, fast.reply);
+    return { reply: fast.reply, rest: fast.reply, actions: fast.actions, notice: null, timing: { model: 0, tier: 'aninda' } };
+  }
   // Claude koprusu komutlari (ve kopru modu acikken her soru) bilgisayardaki Claude'a gider
   const bridged = skipBridge ? null : await bridgeTurn(store, text, history, { followUp });
   if (bridged?.fallback) { fallbackNotice = bridged.notice; if (!followUp) onSentence?.(bridged.notice); }
@@ -935,7 +958,8 @@ async function bridgeTurn(store, text, history, { followUp = false } = {}) {
     } else {
       try {
         const j = await askBridge(store, prompt, { fresh: !!it.fresh || it.op === 'new' });
-        say = "Claude'a soruyorum.";
+        // Kopru modunda kisa: "Bakıyorum." (cevap gelince okunur)
+        say = it.viaMode ? 'Bakıyorum.' : "Claude'a soruyorum.";
         actions.push({ type: 'bridge', id: j.id });
       } catch (e) {
         if (!(e instanceof BridgeError)) throw e;
@@ -1479,6 +1503,15 @@ export async function handle(req, store) {
       try { await setTrust(store, String(body.id || ''), String(body.level || '')); } catch (e) { return json({ error: e.message }, 400); }
       return json(await pcStatus(store));
     }
+    // Yardimciyi guncelle: yalnizca sayfadaki dugmeyle. Yardimci dosyalari Nerv'in kendi sitesinden indirir,
+    // SHA-256 ile dogrular ve yeniden baslar. Sessiz/otomatik guncelleme yok.
+    if (path === '/api/pc/update' && req.method === 'POST') {
+      const body = await req.json().catch(() => ({}));
+      try { await queueTo(store, String(body.id || ''), [{ do: 'guncelle' }]); } catch (e) { return json({ error: e.message }, 404); }
+      return json({ ok: true });
+    }
+    if (path === '/api/prefs' && req.method === 'GET') return json(await getPrefs(store));
+    if (path === '/api/prefs' && req.method === 'POST') return json(await savePrefs(store, await req.json().catch(() => ({}))));
     if (path === '/api/pc/rules' && req.method === 'DELETE') {
       await removeRule(store, url.searchParams.get('id') || '', url.searchParams.get('key') || '');
       return json(await pcStatus(store));

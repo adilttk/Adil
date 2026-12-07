@@ -22,6 +22,8 @@ copy /y "%~dp0nerv-pc.mjs" "%DEST%\nerv-pc.mjs" >nul
 copy /y "%~dp0kopru.mjs" "%DEST%\kopru.mjs" >nul
 copy /y "%~dp0izin.mjs" "%DEST%\izin.mjs" >nul
 copy /y "%~dp0izin-mcp.mjs" "%DEST%\izin-mcp.mjs" >nul
+copy /y "%~dp0guncelle.mjs" "%DEST%\guncelle.mjs" >nul
+copy /y "%~dp0guncelle.bat" "%DEST%\guncelle.bat" >nul
 copy /y "%~dp0baslat.bat" "%DEST%\baslat.bat" >nul
 copy /y "%~dp0durdur.bat" "%DEST%\durdur.bat" >nul
 

@@ -7,12 +7,13 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="Nerv">
-<meta name="theme-color" content="#04070d">
+<meta name="theme-color" content="#060b24">
 <link rel="manifest" href="/manifest.webmanifest">
 <link rel="apple-touch-icon" href="/icon.svg">
 <link rel="icon" href="/icon.svg" type="image/svg+xml">
 <title>Nerv</title>
 <link rel="stylesheet" href="/app.css">
+<script>try{document.documentElement.dataset.theme=localStorage.getItem("nerv.theme")||"enerji"}catch(e){}</script>
 </head>
 <body>
 <main id="app">
@@ -50,23 +51,29 @@
   <!-- Ana ekran -->
   <section id="view-main" class="view hud" hidden>
     <header class="hud-top">
-      <span class="brand">N·E·R·V</span>
+      <span class="brand">NERV<span class="ver" id="hud-ver"></span></span>
       <span id="hud-clock" class="hud-clock"></span>
       <button id="toggle-panels" class="ghost" hidden>Paneller</button>
       <button id="open-settings" class="ghost" aria-label="Ayarlar">Ayarlar</button>
     </header>
+    <p id="state-line" class="state-line"></p>
+    <p id="news" class="news" hidden><span><b>Yenilikler:</b> <span id="news-text"></span></span><button id="news-ok" class="ghost">Tamam</button></p>
     <div class="hud-grid">
       <section class="panel big" data-slot="sol"></section>
       <div class="core-wrap">
         <button id="orb" class="orb" data-state="off" aria-label="Dinlemeyi başlat, durdur ya da Nerv'i sustur">
           <span class="ring r1"></span><span class="ring r2"></span><span class="ring r3"></span><span class="ring r4"></span><span class="core-in"></span>
         </button>
-        <p id="status" class="status">Başlatmak için dokun</p>
-        <p id="score" class="score"></p>
-        <p id="diag" class="score">Mikrofon: kapalı</p>
-        <p id="lap" class="score"></p>
+        <p id="status" class="status" aria-live="polite">Başlatmak için dokun</p>
+        <p id="heard-live" class="heard-live" hidden></p>
+        <p id="lap-felt" class="lap-felt"></p>
         <button id="its-me" hidden>Bu bendim, beni tanı</button>
         <button id="quick-enroll" hidden>Konuşarak kesebilmek için sesini tanıt (15 sn)</button>
+        <details class="diag-box"><summary>Ayrıntılar</summary>
+          <p id="score" class="score"></p>
+          <p id="diag" class="score">Mikrofon: kapalı</p>
+          <p id="lap" class="score"></p>
+        </details>
       </div>
       <section class="panel big" data-slot="sag"></section>
       <div class="hud-bottom">
@@ -148,9 +155,38 @@
       <span class="brand">Ayarlar</span>
       <button id="close-settings" class="ghost">Kapat</button>
     </header>
+    <div class="set-top">
+      <input type="search" id="set-search" class="set-search" placeholder="Ara: tema, ses, köprü..." autocomplete="off" aria-label="Ayarlarda ara">
+      <p class="set-news">Nerv <b id="set-version"></b> · <span id="set-news"></span></p>
+    </div>
+    <section class="sec" id="sec-look" aria-label="Görünüm">
+      <h3>Görünüm</h3>
+    <div class="col" id="set-theme-box">
+      <span>Tema<small>Tek dokunuşla değişir; seçimin diğer cihazlarına da gelir.</small></span>
+      <div class="themes" id="set-themes"></div>
+    </div>
+    <label class="row">
+      <span>Boş panelleri gizle<small>İçeriği "Boş" olan paneller ekranda yer kaplamaz.</small></span>
+      <input type="checkbox" id="set-hide-empty">
+    </label>
+    </section>
+    <section class="sec" id="sec-listen" aria-label="Dinleme ve konuşma">
+      <h3>Dinleme ve konuşma</h3>
     <label class="row">
       <span>Sürekli kayıt<small>Nerv demesen de söylediklerin yazıya çevrilip hafızaya alınır. Kapalıyken yalnızca Nerv'e seslendiğin cümleler işlenir.</small></span>
       <input type="checkbox" id="set-journal">
+    </label>
+    <label class="row">
+      <span>"Nerv" demeden her söz komut<small>Açıkken "Nerv" demesen de duyduğu her cümleyi komut sayar (anlamsız ya da sana yöneltilmemiş görünenleri atlamaya çalışır). Odada başkası konuşursa, televizyon açıksa o sözler de komut sayılabilir ve köprü açıksa sunucudaki Claude'a gidebilir. Varsayılan kapalı.</small></span>
+      <input type="checkbox" id="set-nowake">
+    </label>
+    <label class="row">
+      <span>Konuşma bitişi<small>Sustuktan sonra Nerv ne kadar beklesin? Hızlı: kısa komutlar için en çabuk. Sabırlı: düşünerek konuşuyorsan cümlen bölünmez. Uzun konuşmada ve sözün bölündüğünü fark edince Nerv biraz daha bekler.</small></span>
+      <select id="set-end-pace"><option value="fast">Hızlı</option><option value="normal">Normal</option><option value="patient">Sabırlı</option></select>
+    </label>
+    <label class="row">
+      <span>"Duydum" sesi<small>Sustuğunda kısa bir tık sesi: Nerv'in seni duyduğunu cevap gelmeden bilirsin.</small></span>
+      <input type="checkbox" id="set-tone">
     </label>
     <label class="row">
       <span>Konuşunca sus<small>Nerv okurken sen konuşursan susar ve seni dinler. Yalnızca senin sesin keser; bunun için sesinin tanıtılmış olması gerekir. Tır, motor, televizyon ve Nerv'in kendi sesi kesmez. Yanlışlıkla kesilirse kaldığı yerden devam eder. <b id="set-barge-info"></b></small></span>
@@ -170,10 +206,6 @@
       <input type="checkbox" id="set-headphones">
     </label>
     <label class="row">
-      <span>"Nerv" demeden her söz komut<small>Açıkken "Nerv" demesen de duyduğu her cümleyi komut sayar (anlamsız ya da sana yöneltilmemiş görünenleri atlamaya çalışır). Odada başkası konuşursa, televizyon açıksa o sözler de komut sayılabilir ve köprü açıksa sunucudaki Claude'a gidebilir. Varsayılan kapalı.</small></span>
-      <input type="checkbox" id="set-nowake">
-    </label>
-    <label class="row">
       <span>Sadece benim sesimi dinle<small>Açıkken Nerv yalnızca senin sesini dinler, başkalarını cihazda atar. Kapalıyken herkesin sesini anlar ama yakındaki başka kişilerin konuşması da yazıya çevrilmek üzere buluta gider. Cevap vermesi için yine "Nerv" diye seslenmek gerekir.</small></span>
       <input type="checkbox" id="set-onlyme">
     </label>
@@ -181,10 +213,9 @@
       <span>Ses eşiği: <b id="set-threshold-val"></b><small>Yüksek değer başkalarını daha sıkı eler ama seni de kaçırabilir. Son ölçülen benzerlik: <b id="set-last-score">yok</b></small></span>
       <input type="range" id="set-threshold" min="0.55" max="0.95" step="0.01">
     </label>
-    <div class="col">
-      <span>Ekranlar<small>Nerv istediğin siteyi istediğin ekrana ve ekranın istediğin yarısına açar. Örnek: "Nerv, YouTube'u ikinci ekranın soluna aç". Bilgisayarda Chrome ya da Edge gerekir; ilk seferde ekran ve açılır pencere iznini ver. <b id="set-screens-info"></b></small></span>
-      <button id="set-screens">Ekranlarımı tanı</button>
-    </div>
+    </section>
+    <section class="sec" id="sec-voice" aria-label="Nerv'in sesi">
+      <h3>Nerv'in sesi</h3>
     <div class="col">
       <span>Nerv'in sesi<small>Doğal, insan gibi ses için Azure ya da Google anahtarı gir (adımlar: nerv klasöründe SES-KURULUM.md). Anahtar yalnızca Nerv sunucusunda saklanır, burada bir daha gösterilmez. Kota dolarsa ya da hata olursa Nerv kendiliğinden cihaz sesine geçer. Anahtar yoksa cihazın en doğal Türkçe sesi kullanılır; iPhone'da daha iyisi için: Ayarlar › Erişilebilirlik › Seslendirilen İçerik › Sesler › Türkçe › "Gelişmiş" sesi indir. Hiç duymuyorsan sessiz tuşunu kapat. <b id="set-tts-info"></b></small></span>
       <label>Kaynak<select id="set-tts-provider"><option value="cihaz">Cihaz sesi (ücretsiz)</option><option value="azure">Microsoft Azure (doğal ses)</option><option value="google">Google Cloud (doğal ses)</option></select></label>
@@ -196,6 +227,9 @@
       <button id="set-voice-test" class="primary">Dinle</button>
       <p id="set-edge-hint" class="note" hidden>Bu tarayıcıda doğal Türkçe ses yok. Daha doğal ses için Nerv'i Microsoft Edge ile aç (Edge'in "Online (Natural)" sesleri ücretsizdir).</p>
     </div>
+    </section>
+    <section class="sec" id="sec-pc" aria-label="Bilgisayar ve Claude köprüsü">
+      <h3>Bilgisayar ve Claude köprüsü</h3>
     <div class="col">
       <span>Bilgisayar yardımcısı<small>Bilgisayarına kurulan küçük program; Nerv'in program, klasör ve site açmasını, pencere taşımasını, sesi ve müziği ayarlamasını, ekranı kilitlemesini sağlar. Dosya silme, komut çalıştırma, yazı yazma kapalıdır. Kurulum: nerv klasöründeki desktop/kur.bat dosyasına çift tıkla. Birden çok makine (ev bilgisayarı, bulut sunucu) eşleşebilir; komutlar ve Claude köprüsü "etkin" seçilene gider. <b id="set-pc-info"></b></small></span>
       <ul id="set-pc-devices" class="plain pcdev"></ul>
@@ -205,24 +239,18 @@
       <button id="set-pc-unpair" hidden>Tüm makinelerin bağlantısını kaldır</button>
       <ol id="set-pc-log" class="note pclog"></ol>
     </div>
+    <div class="col" id="set-upd">
+      <span>Yardımcıyı güncelle<small>Yardımcı, dosyaları yalnızca Nerv'in kendi sitesinden indirir, her birini SHA-256 ile doğrular, eski dosyaları yedekler ve yeniden başlar. Kendiliğinden güncellenmez; yalnızca bu düğmeyle ya da sunucuda guncelle.bat ile. <b id="set-upd-info"></b></small></span>
+      <button id="set-upd-btn" class="primary" hidden>Yardımcıyı güncelle</button>
+    </div>
     <div class="col" id="set-br">
       <span>Claude köprüsü<small>"Nerv, Claude'a sor: ..." dediğinde soru, etkin makinedeki Claude Code'a gider; cevap canlı olarak "Claude köprüsü" panelinde akar, ilk cümlesi sesli okunur. Claude yalnızca kurulumda seçilen tek klasörü okur; dosya değiştiremez, komut çalıştıramaz. Köprü senin Claude aboneliğinle çalışır, Nerv'in aylık 50 $ bütçesinden düşmez. Kurulum: nerv klasöründeki KOPRU-KURULUM.md. <b id="set-br-info"></b></small></span>
       <label class="row"><span>Köprü modu<small>Açıkken "Nerv ..." diye söylediğin her şey doğrudan Claude'a gider; "Claude'a sor" demen gerekmez. Durdurma, onay, panel/ayar, hafıza ("bunu hatırla"), "detay ver" ve Trendyol onayları Nerv'de kalır. Etkin makine iş modunda bağlıyken kendiliğinden açıktır; seçimin sunucuda saklanır. Yardımcı bağlı değilse Nerv söyler ve kendisi cevaplar. Sesle: "Nerv, köprü modunu aç / kapat". <b id="set-br-auto"></b></small></span><input type="checkbox" id="set-br-mode"></label>
       <label class="row"><span>Yeni konuya hafıza özeti ekle<small>Her yeni köprü oturumunun başına "Adil hakkında" hafızasının özeti eklenir.</small></span><input type="checkbox" id="set-br-memory"></label>
     </div>
-    <div class="col">
-      <span>Google Drive raporları (salt okunur)<small>Nerv, Drive'daki "Nerv Raporlar" klasörünü yalnızca okur; değişen raporun farkını çıkarır ve kısa özetler. Hiçbir dosyaya yazmaz, silmez, paylaşmaz. Kurulum adımları: nerv klasöründeki DRIVE-KURULUM.md. Bilgiler yalnızca Nerv sunucusunda saklanır, bu sayfaya geri gösterilmez. <b id="set-drive-info"></b></small></span>
-      <label>İstemci kimliği (Client ID)<input id="set-drive-id" type="text" autocomplete="off" spellcheck="false" placeholder="....apps.googleusercontent.com"></label>
-      <label>Gizli anahtar (Client secret)<input id="set-drive-secret" type="password" autocomplete="off" placeholder="Kayıtlıysa boş bırak"></label>
-      <label>Klasör adı<input id="set-drive-folder" type="text" autocomplete="off" placeholder="Nerv Raporlar"></label>
-      <details class="note"><summary>Yenileme anahtarını elle gir (gerekmez)</summary>
-        <label>Yenileme anahtarı (refresh token)<input id="set-drive-refresh" type="password" autocomplete="off" placeholder="1//0..."></label>
-      </details>
-      <button id="set-drive-save">Kaydet</button>
-      <button id="set-drive-connect" class="primary">Google ile bağlan</button>
-      <button id="set-drive-check" hidden>Şimdi kontrol et</button>
-      <button id="set-drive-off" hidden>Drive bağlantısını kaldır</button>
-    </div>
+    </section>
+    <section class="sec" id="sec-kb" aria-label="Hafıza">
+      <h3>Hafıza</h3>
     <div class="col" id="set-kb">
       <span>Hafıza: Adil hakkında<small>Nerv'in her sohbette bildiği kalıcı bilgiler: kimlik, kişiler, projeler, planlar, tercihler, notlar ve uzun belgeler. Yalnızca senin eklediğin bilgiler girer; Nerv kendiliğinden eklemez, sorar. Sesle de olur: "Nerv, bunu hatırla: ...", "Nerv, ... hakkındaki bilgiyi sil". Bilgiler yalnızca Nerv sunucusunda durur. <b id="set-kb-info"></b></small></span>
       <div class="kb-form">
@@ -243,6 +271,26 @@
       <button id="set-kb-export">Hepsini dışa aktar</button>
       <button id="set-kb-clear">Hafızadaki her şeyi sil</button>
     </div>
+    </section>
+    <section class="sec" id="sec-links" aria-label="Ekranlar ve bağlantılar">
+      <h3>Ekranlar ve bağlantılar</h3>
+    <div class="col">
+      <span>Ekranlar<small>Nerv istediğin siteyi istediğin ekrana ve ekranın istediğin yarısına açar. Örnek: "Nerv, YouTube'u ikinci ekranın soluna aç". Bilgisayarda Chrome ya da Edge gerekir; ilk seferde ekran ve açılır pencere iznini ver. <b id="set-screens-info"></b></small></span>
+      <button id="set-screens">Ekranlarımı tanı</button>
+    </div>
+    <div class="col">
+      <span>Google Drive raporları (salt okunur)<small>Nerv, Drive'daki "Nerv Raporlar" klasörünü yalnızca okur; değişen raporun farkını çıkarır ve kısa özetler. Hiçbir dosyaya yazmaz, silmez, paylaşmaz. Kurulum adımları: nerv klasöründeki DRIVE-KURULUM.md. Bilgiler yalnızca Nerv sunucusunda saklanır, bu sayfaya geri gösterilmez. <b id="set-drive-info"></b></small></span>
+      <label>İstemci kimliği (Client ID)<input id="set-drive-id" type="text" autocomplete="off" spellcheck="false" placeholder="....apps.googleusercontent.com"></label>
+      <label>Gizli anahtar (Client secret)<input id="set-drive-secret" type="password" autocomplete="off" placeholder="Kayıtlıysa boş bırak"></label>
+      <label>Klasör adı<input id="set-drive-folder" type="text" autocomplete="off" placeholder="Nerv Raporlar"></label>
+      <details class="note"><summary>Yenileme anahtarını elle gir (gerekmez)</summary>
+        <label>Yenileme anahtarı (refresh token)<input id="set-drive-refresh" type="password" autocomplete="off" placeholder="1//0..."></label>
+      </details>
+      <button id="set-drive-save">Kaydet</button>
+      <button id="set-drive-connect" class="primary">Google ile bağlan</button>
+      <button id="set-drive-check" hidden>Şimdi kontrol et</button>
+      <button id="set-drive-off" hidden>Drive bağlantısını kaldır</button>
+    </div>
     <div class="col" id="set-ty">
       <span>Trendyol mağazası<small>Satıcı panelinde Hesap Bilgilerim › Entegrasyon Bilgileri sayfasındaki Satıcı ID, API Key ve API Secret (bu sayfayı yalnızca ana kullanıcı görür). Nerv siparişleri, ürünleri, stokları, müşteri sorularını ve iadeleri okur; yazma olarak yalnızca senin onayınla ürün açar. Müşterilerin adı, adresi, telefonu Nerv'e ve yapay zekaya hiç aktarılmaz. Anahtarlar yalnızca Nerv sunucusunda durur, burada bir daha gösterilmez. <b id="set-ty-info"></b></small></span>
       <label>Satıcı ID<input id="set-ty-seller" type="text" inputmode="numeric" autocomplete="off"></label>
@@ -256,13 +304,27 @@
       <button id="set-ty-test" hidden>Bağlantıyı dene</button>
       <button id="set-ty-off" hidden>Bağlantıyı kaldır</button>
     </div>
+    </section>
+    <section class="sec" id="sec-account" aria-label="Hesap ve cihaz">
+      <h3>Hesap ve cihaz</h3>
     <p id="set-spend" class="note">Bu ayın harcaması yükleniyor...</p>
     <button id="set-reenroll">Sesimi yeniden tanıt</button>
     <button id="set-clear">Sohbet geçmişini sil</button>
     <button id="set-logout">Bu cihazdan çık</button>
     <p class="note">Sınır: iPhone, ekran kapalıyken ya da sayfa arka plandayken mikrofonu keser. Sürekli dinleme için bu sayfa açık ve ekran açık kalmalı. Ekran kilitliyken "Hey Siri, Nerv" kısayolunu kullan.</p>
     <p class="note">iPhone için en iyisi: Safari'de Nerv'i aç › alttaki Paylaş düğmesi › <b>Ana Ekrana Ekle</b>. Nerv uygulama gibi tam ekran açılır, ilk açılışta inen modeller (yaklaşık 23 MB) telefonda saklanır, sonraki açılışlar hızlı olur. Nerv dinlerken ekranı açık tutar; ekran kilitlenirse sayfaya dönünce mikrofon kendiliğinden yeniden açılır.</p>
+    </section>
+    <p id="set-noresult" class="set-empty" hidden>Eşleşen ayar yok.</p>
   </section>
+  <div id="onboard" class="onboard" hidden role="dialog" aria-modal="true" aria-labelledby="ob-title">
+    <div class="ob-card">
+      <div class="ob-steps"><i></i><i></i><i></i><i></i></div>
+      <h2 id="ob-title"></h2>
+      <p id="ob-text"></p>
+      <div id="ob-body"></div>
+      <div class="ob-nav"><button id="ob-skip" class="ghost">Geç</button><button id="ob-next" class="primary">İleri</button></div>
+    </div>
+  </div>
 </main>
 <script src="/app.js" type="module"></script>
 </body>

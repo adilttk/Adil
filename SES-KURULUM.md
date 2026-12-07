@@ -1,6 +1,9 @@
 # Nerv'e doğal ses kurulumu
 
-Nerv anahtar olmadan da konuşur, ama cihazın sesiyle (robotik). Doğal, insan gibi ses için iki seçenek var.
+**Anahtarsız en kolay yol:** Windows'ta Nerv'i **Microsoft Edge** ile aç. Edge'in "Online (Natural)" Türkçe sesleri
+ücretsizdir ve Nerv onları kendiliğinden seçer (Chrome'da bu sesler yok). iPhone için en altta "Anahtar yoksa" bölümüne bak.
+
+Daha da doğal, her cihazda aynı ses için iki seçenek var.
 İkisinde de **anahtar yalnızca Nerv'in Ayarlar ekranına** yazılır; sohbete, e-postaya yazma.
 
 | | Microsoft Azure (önerilen) | Google Cloud |
@@ -13,25 +16,23 @@ Nerv kısa cevaplarla ayda yaklaşık 100-300 bin karakter okur; ücretsiz kota 
 Nerv kotanın %95'ine gelince ve sağlayıcı hata verirse kendiliğinden cihaz sesine geçer, para harcatmaz.
 Aynı cümle (ör. "Not ettim.") bir kez üretilir, sonra önbellekten çalınır ve kotadan düşmez.
 
-## A) Microsoft Azure AI Speech (önerilen)
+## A) Microsoft Azure AI Speech (önerilen) — 5 adım, yaklaşık 10 dakika
 
-1. **azure.microsoft.com/free** adresinden ücretsiz Azure hesabı aç (Microsoft hesabınla). Kimlik doğrulaması için kart ve telefon istenebilir; F0 katmanı ücretsizdir.
-2. **portal.azure.com** adresine gir.
-3. Üstteki arama kutusuna **Speech** yaz → **Speech services** (Konuşma hizmetleri) → **+ Create** (Oluştur).
-4. Formu doldur:
-   - **Subscription**: ücretsiz aboneliğin.
-   - **Resource group**: **Create new** → `nerv`.
-   - **Region**: **West Europe** (Türkiye'ye yakın).
-   - **Name**: `nerv-ses` (dünyada tek olmalı; olmazsa sonuna rakam ekle).
-   - **Pricing tier**: **Free F0**. (Bunu seçmezsen ücretli katman açılır.)
-5. **Review + create** → **Create**. Bir dakika sonra **Go to resource**.
-6. Sol menüde **Keys and Endpoint** (Anahtarlar ve Uç Nokta): **KEY 1**'in yanındaki kopyala simgesine bas. Aynı sayfadaki **Location/Region** değerini not et (ör. `westeurope`).
-7. Nerv → **Ayarlar** → **Nerv'in sesi**:
-   - **Kaynak**: Microsoft Azure (doğal ses)
-   - **Anahtar**: KEY 1'i yapıştır
-   - **Bölge**: `westeurope`
-   - **Ses**: beğendiğini seç → **Dinle**. Beğenmezsen başka ses seçip tekrar **Dinle**.
-8. "Son hata: Azure anahtarı ya da bölgesi yanlış" yazarsa 6. adımdaki anahtarı ve bölgeyi kontrol et.
+Önce bil: Azure ücretsiz hesap açarken **kart ve telefon doğrulaması** ister (para çekmez). 30 gün sonra hesap
+"kullandıkça öde"ye geçirilmezse kapanır; geçirsen de **F0 (ücretsiz) katmanı** ücretsiz kalır, ayda 500.000 karakter.
+
+1. **azure.microsoft.com/free** → Microsoft hesabınla ücretsiz hesap aç.
+2. **portal.azure.com** → üstteki arama kutusuna **Speech** yaz → **Speech services** → **+ Create**.
+   - Portal bazen bunun yerine **Azure AI services / Foundry** kaynağı açtırır; o da olur, aynı anahtarı verir.
+   - **Resource group**: **Create new** → `nerv` · **Region**: **West Europe** · **Name**: `nerv-ses` (olmazsa sonuna rakam ekle)
+   - **Pricing tier**: **Free F0** (mutlaka bunu seç).
+3. **Review + create** → **Create** → bir dakika sonra **Go to resource**.
+4. Sol menü **Resource Management › Keys and Endpoint**: **KEY 1**'i kopyala. Bölge: `westeurope`.
+5. Nerv → **Ayarlar › Nerv'in sesi** → Kaynak: **Microsoft Azure** → Anahtar: KEY 1 → Bölge: `westeurope`
+   → Ses: **tr-TR-EmelNeural** (kadın) ya da **tr-TR-AhmetNeural** (erkek) → **Dinle**.
+
+"Son hata: Azure anahtarı ya da bölgesi yanlış" yazarsa 4. adımdaki anahtarı ve bölgeyi kontrol et.
+Anahtarı yalnızca Nerv Ayarlar'a yaz; sohbete, e-postaya yazma.
 
 ## B) Google Cloud Text-to-Speech
 
@@ -52,3 +53,8 @@ Not: Chirp 3 HD seslerinde hız Google tarafında ayarlanamıyor; Nerv'deki **H�
 Nerv cihazdaki en doğal Türkçe sesi seçer:
 - **Windows / Edge**: "Microsoft … Online (Natural) - Turkish" sesleri otomatik seçilir (Chrome'da bunlar yok, Edge kullan).
 - **iPhone**: Ayarlar › Erişilebilirlik › Seslendirilen İçerik › Sesler › Türkçe → listedeki sesin **Gelişmiş** sürümünü indir. Sonra Nerv Ayarlar'da **Ses** listesinden onu seç.
+
+## Neden cihazda çalışan (indirilen) ses yok?
+
+Denendi, eklenmedi: Türkçe Piper sesi 63 MB ve ticari olmayan lisanslı (CC BY-NC-SA), yazıyı sese çeviren parça
+yaklaşık 18 MB daha ekliyor ve iPhone Safari'de bellek hatası riski var. Edge'in ücretsiz doğal sesi ya da Azure F0 daha iyi sonuç veriyor.

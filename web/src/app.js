@@ -8,11 +8,13 @@ import { MicVAD } from '@ricky0123/vad-web';
 let ort = null;
 import { embed, cosine, meanProfile, l2norm, SAMPLE_RATE } from './speaker.js';
 import { encodeWav } from './wav.js';
-import { isOwnVoice, bargeTracker, isLowRumble } from './turns.js';
+import { isOwnVoice, bargeTracker, isLowRumble, endSilenceMs, splitTracker, trimTail, END_SILENCE } from './turns.js';
 import { initPanels, slotFrom, TYPES } from './panels.js';
 import { createMouth, splitSentences } from './voice.js';
 import { initTrendyol } from './trendyol-ui.js';
 import { initBridge } from './bridge-ui.js';
+import { friendlyError } from './ux.js';
+import { applyTheme, themeCards, createPrefs, initSettingsSearch, startStateLine, showVersion, showHelperUpdate, runOnboarding } from './shell.js';
 import { voiceLimiter, DETAIL_RE } from '../../brain/voicecut.mjs';
 
 const $ = (id) => document.getElementById(id);
@@ -21,13 +23,16 @@ const store = {
   set: (k, v) => { try { localStorage.setItem(`nerv.${k}`, v); } catch { /* gizli sekme */ } },
   del: (k) => { try { localStorage.removeItem(`nerv.${k}`); } catch { /* yok */ } },
 };
+// Tema ilk boyamadan once uygulanir (index.html'deki satir da ayni isi yapar)
+applyTheme(store.get('theme') || 'enerji');
+document.body.classList.toggle('hide-empty', store.get('hideEmpty') !== '0');
 
 const ENROLL_SECONDS = 20; // tanitma icin gereken toplam konusma
 const QUICK_ENROLL_SECONDS = 15; // ana ekrandaki "konusarak kesebilmek icin" kisa tanitma
 const MIN_VERIFY_SECONDS = 0.7; // bundan kisa parcalar guvenilir taninamaz
 const API_TIMEOUT_MS = 35000; // web aramali cevaplar 10-20 sn surebilir
 const STREAM_TIMEOUT_MS = 120000; // derin dusunme (en guclu model) daha uzun surebilir; cumleler geldikce okunur
-const VAD_REDEMPTION_MS = 900; // konusma bittikten sonra bu kadar sessizlik beklenir (algilama gecikmesi)
+// Konusma bitisi: sabit 900 ms yerine uyarlanan ~450-900 ms (bkz. turns.js endSilenceMs)
 const THINK_SAY_MS = 3000; // cevabin ilk cumlesi bu kadar gecikirse "Dusunuyorum" denir
 const FOLLOW_UP_MS = 30000; // cevaptan sonra "Nerv" demeden devam etme suresi
 const DEFAULT_THRESHOLD = 0.7;
@@ -48,6 +53,10 @@ const state = {
   bargeIn: store.get('bargeIn') !== '0', // Adil konusunca Nerv sussun
   lvl: 0,
   bargeLevel: store.get('bargeLevel') || 'orta', // kesme hassasiyeti: dusuk | orta | yuksek
+  endPace: END_SILENCE[store.get('endPace')] ? store.get('endPace') : 'normal', // konusma bitisi: fast | normal | patient
+  tone: store.get('tone') !== '0', // duyunca kisa ses
+  segSpeechMs: 0, // su anki parcadaki konusma suresi
+  redemption: END_SILENCE.normal, // su an uygulanan bitis sessizligi
   headphones: store.get('headphones') === '1', // kulaklik modu: okurken de dinler, ~0,4 sn konusmada keser (profil gerekmez)
   noWake: store.get('noWake') === '1', // "Nerv" demeden her soz komut (varsayilan kapali)
   bargeAt: 0, // kesme olcumu: konusmanin basladigi an
@@ -332,6 +341,7 @@ function afterAuth() {
     panels.refresh();
   }
   autoKopruPanel();
+  afterAuthShell();
 }
 
 /**
@@ -399,7 +409,7 @@ async function ensureEngine() {
     startOnLoad: false,
     positiveSpeechThreshold: 0.5,
     negativeSpeechThreshold: 0.35,
-    redemptionMs: VAD_REDEMPTION_MS,
+    redemptionMs: END_SILENCE[state.endPace],
     preSpeechPadMs: 300,
     minSpeechMs: 300,
     ortConfig: (o) => { ort = o; o.env.wasm.numThreads = 1; },
@@ -408,12 +418,21 @@ async function ensureEngine() {
     resumeStream: openMic,
     onSpeechStart: () => {
       state.segStart = Date.now();
+      splits.start();
+      state.segSpeechMs = 0;
+      applyEndSilence();
       setDiag({ heard: clock() });
       if (state.mode === 'listen' && !state.speaking) setOrb('hearing', 'Dinliyorum');
     },
     // Soz kesme yalnizca ses profili varken ve yalnizca Adil'in sesiyle olur.
     // Nerv'in hoparlorden gelen kendi sesi VAD icin gercek konusmadir; profil olmadan ayirt edilemez.
     onFrameProcessed: (probs, frame) => {
+      // Uyarlanan bitis: uzun anlatimda dusunme duraklamalari sozu bolmesin
+      if (probs.isSpeech >= 0.5) {
+        const before = state.segSpeechMs;
+        state.segSpeechMs += (frame.length / SAMPLE_RATE) * 1000;
+        if (before <= 2500 && state.segSpeechMs > 2500) applyEndSilence();
+      }
       // Cekirdegin parlakligi mikrofondaki ses duzeyine gore
       let s = 0;
       for (let i = 0; i < frame.length; i += 4) s += frame[i] * frame[i];
@@ -444,6 +463,8 @@ async function ensureEngine() {
       if (state.mode === 'listen' && !state.speaking) setOrb('listening', listeningText());
     },
     onSpeechEnd: (audio) => {
+      splits.end();
+      state.lastEndAt = performance.now();
       // Sirayla isle: parcalar birbirine karismasin
       const copy = new Float32Array(audio);
       state.queue = state.queue.then(() => onSegment(copy)).catch((e) => console.error(e));
@@ -451,6 +472,42 @@ async function ensureEngine() {
   });
   // Ses tanima modeli (5,7 MB) yalnizca gerekince yuklenir: ses profili varken ya da sesini tanitirken
   if (state.profile && (state.onlyMe || state.bargeIn)) await ensureSpeaker();
+}
+
+const splits = splitTracker();
+/** Bitis sessizligini konusmanin uzunluguna ve son bolunmelere gore ayarlar. */
+function applyEndSilence() {
+  const ms = endSilenceMs({ speechMs: state.segSpeechMs, splits: splits.count, base: END_SILENCE[state.endPace] });
+  if (ms === state.redemption || !state.vad) return;
+  state.redemption = ms;
+  state.vad.setOptions?.({ redemptionMs: ms });
+}
+
+/** "Duydum" sesi: 70 ms'lik yumusak tik (Ayarlar'dan kapatilabilir). */
+let toneCtx = null;
+function heardTone() {
+  if (!state.tone) return;
+  try {
+    toneCtx ||= new AudioContext();
+    const o = toneCtx.createOscillator();
+    const g = toneCtx.createGain();
+    o.frequency.value = 880;
+    g.gain.setValueAtTime(0.0001, toneCtx.currentTime);
+    g.gain.exponentialRampToValueAtTime(0.08, toneCtx.currentTime + 0.01);
+    g.gain.exponentialRampToValueAtTime(0.0001, toneCtx.currentTime + 0.07);
+    o.connect(g).connect(toneCtx.destination);
+    o.start();
+    o.stop(toneCtx.currentTime + 0.08);
+  } catch { /* ses cihazi yok */ }
+}
+
+/** Duyulan metni cevaptan once ekranda gosterir. */
+function caption(text, dim = false) {
+  const c = $('heard-live');
+  if (!c) return;
+  c.textContent = text ? `“${text}”` : '';
+  c.classList.toggle('dim', dim);
+  c.hidden = !text;
 }
 
 let speakerLoading = null;
@@ -557,20 +614,28 @@ async function onSegment(audio) {
 
 /** Adil'in sesi oldugu kesinlesen parcayi buluta gonderir; cevabi geldikce cumle cumle okur. */
 async function sendToBrain(audio, { spk = false } = {}) {
-  setOrb('mine', 'Seni duydum');
+  // Aninda geri bildirim: cekirdek "duydum" der, kisa tik; cevap beklenirken "bakiyorum"
+  setOrb('mine', 'Duydum');
+  heardTone();
+  caption('…', true);
   setDiag({ sent: `${clock()} gönderiliyor...` });
-  setOrb('thinking', 'Düşünüyorum...');
   const active = state.noWake || Date.now() < state.activeUntil;
   const t0 = performance.now();
-  const lap = { detect: VAD_REDEMPTION_MS };
+  // end: konusmanin gercekten bittigi an (VAD bitis sessizligini bekledikten sonra haber verir)
+  const lap = { detect: state.redemption, end: (state.lastEndAt || t0) - state.redemption };
+  // Sondaki sessizlik gonderilmez (daha kucuk dosya, daha hizli yukleme ve yaziya cevirme)
+  const clip = trimTail(audio, SAMPLE_RATE);
+  lap.trimmed = Math.round(((audio.length - clip.length) / SAMPLE_RATE) * 1000);
+  setTimeout(() => { if ($('orb').dataset.state === 'mine') setOrb('thinking', 'Bakıyorum...'); }, 250);
   let talk = null;
   let heardEv = null;
+  let logged = false;
   let thinkTimer = null;
   // Sesli cevap en cok 2 kisa cumle (~30 kelime); fazlasi yazili kalir, "detay ver" denince okunur
   let limit = voiceLimiter();
   const rawSay = (text) => {
     if (!talk) {
-      talk = startTalk({ onFirstAudio: () => { lap.audio = performance.now() - (lap.firstAt || t0); showLap(lap); } });
+      talk = startTalk({ onFirstAudio: () => { const now = performance.now(); lap.audio = now - (lap.firstAt || t0); lap.voice = now - lap.end; showLap(lap); } });
     }
     talk.add(text);
   };
@@ -583,7 +648,7 @@ async function sendToBrain(audio, { spk = false } = {}) {
     result = await api(`/api/hear?active=${active ? 1 : 0}&journal=${state.journal ? 1 : 0}&screens=${screenList().length}${spk ? '&spk=1' : ''}`, {
       method: 'POST',
       headers: { 'content-type': 'audio/wav', accept: 'application/x-ndjson' },
-      body: encodeWav(audio, SAMPLE_RATE),
+      body: encodeWav(clip, SAMPLE_RATE),
       timeoutMs: STREAM_TIMEOUT_MS,
       onEvent: (ev) => {
         if (ev.type === 'heard') {
@@ -591,10 +656,12 @@ async function sendToBrain(audio, { spk = false } = {}) {
           lap.upload = Math.max(0, performance.now() - t0 - (ev.timing?.stt || 0));
           lap.stt = ev.timing?.stt;
           lap.heardAt = performance.now();
+          lap.text = lap.heardAt - lap.end; // konusma bitisinden yazinin ekranda gorunmesine
+          caption(ev.text, !ev.addressed);
           if (DETAIL_RE.test(ev.text || '')) limit = null; // "detay ver": sinir yok
+          if (ev.addressed) { log('me', ev.text); logged = true; }
           if (ev.addressed && ev.wake) {
             state.interrupted = null;
-            log('me', ev.text);
             // Cevap gecikirse sessiz kalma: kisa bir "dusunuyorum"
             thinkTimer = setTimeout(() => { if (!lap.firstAt) rawSay('Düşünüyorum.'); }, THINK_SAY_MS);
           }
@@ -614,8 +681,9 @@ async function sendToBrain(audio, { spk = false } = {}) {
     log('err', err.message);
     setDiag({ sent: `${clock()} hata` });
     if (err.status === 401) { stop(); store.del('pass'); showAuth('login'); return; }
+    caption('');
     resumeIfFalseAlarm();
-    return flash('Bir hata oldu, aşağıdaki kırmızı yazıya bak');
+    return flash(friendlyError(err));
   }
   clearTimeout(thinkTimer);
   lap.total = performance.now() - t0;
@@ -625,6 +693,7 @@ async function sendToBrain(audio, { spk = false } = {}) {
   showLap(lap);
   setDiag({ sent: `${clock()} ${!result.text ? 'boş' : result.addressed ? 'cevaplandı' : '"Nerv" denmedi'}` });
   if (!result.text) {
+    caption('');
     talk?.end();
     if (state.interrupted) return resumeIfFalseAlarm();
     return flash('Ses geldi ama sözleri anlaşılamadı, tekrar söyle');
@@ -636,7 +705,7 @@ async function sendToBrain(audio, { spk = false } = {}) {
     return flash('Duydum. Cevap vermem için "Nerv" diye başla');
   }
   state.interrupted = null;
-  if (!heardEv?.wake) log('me', result.text);
+  if (!logged) log('me', result.text);
   if (result.notice) log('note', result.notice);
   if (result.actions?.some((a) => a.type === 'speak' && a.all)) limit = null;
   if (result.actions?.length) runActions(result.actions);
@@ -656,8 +725,12 @@ async function sendToBrain(audio, { spk = false } = {}) {
 /** Son cevabin asama sureleri (durum satirinda). */
 function showLap(l) {
   const sec = (ms) => (ms === undefined || ms === null ? '-' : `${(ms / 1000).toFixed(1)} sn`);
-  const tier = { hizli: 'hızlı', dusun: 'düşünen', derin: 'derin', ucretsiz: 'ücretsiz' }[l.tier] || '';
-  $('lap').textContent = `Son cevap · algılama ${sec(l.detect)} · yükleme ${sec(l.upload)} · yazıya çevirme ${sec(l.stt)} · model ${l.first !== undefined ? `ilk cümle ${sec(l.first)}, ` : ''}${sec(l.model)}${tier ? ` (${tier})` : ''} · ses ${sec(l.audio)} · toplam ${sec(l.total)}`;
+  const tier = { hizli: 'hızlı', dusun: 'düşünen', derin: 'derin', ucretsiz: 'ücretsiz', aninda: 'anında', kopru: 'köprü', hafiza: 'hafıza' }[l.tier] || '';
+  // Hissedilen hiz: konusma bittikten sonra yazinin ekranda ve ilk sesin hoparlorde olmasi
+  const felt = $('lap-felt');
+  if (felt) felt.textContent = `Sustuktan sonra: yazı ${sec(l.text)} · ilk ses ${sec(l.voice)}`;
+  window.__nervLap = { ...l };
+  $('lap').textContent = `Son cevap · bitiş bekleme ${sec(l.detect)}${l.trimmed ? ` (−${l.trimmed} ms sessizlik)` : ''} · algılama ${sec(l.detect)} · yükleme ${sec(l.upload)} · yazıya çevirme ${sec(l.stt)} · model ${l.first !== undefined ? `ilk cümle ${sec(l.first)}, ` : ''}${sec(l.model)}${tier ? ` (${tier})` : ''} · ses ${sec(l.audio)} · toplam ${sec(l.total)}`;
 }
 
 $('its-me').addEventListener('click', async () => {
@@ -905,6 +978,7 @@ function placeRect(s, place) {
 function runActions(actions) {
   const screens = screenList();
   for (const a of actions) {
+    if (a.type === 'settings') { $('open-settings').click(); continue; }
     if (a.type === 'panel') {
       const slot = slotFrom(a.slot);
       const type = contentFrom(a.content);
@@ -1101,8 +1175,7 @@ async function saveTts() {
 $('set-tts-provider').addEventListener('change', fillVoices);
 $('set-rate').addEventListener('input', (e) => {
   const rate = Number(e.target.value);
-  store.set('rate', String(rate));
-  mouth.configure({ rate });
+  prefs.set('rate', rate);
   $('set-rate-val').textContent = `${rate.toFixed(2)}×`;
 });
 $('set-tts-save').addEventListener('click', async () => {
@@ -1526,8 +1599,7 @@ $('open-settings').addEventListener('click', () => {
 });
 $('close-settings').addEventListener('click', () => show('main'));
 $('set-journal').addEventListener('change', (e) => {
-  state.journal = e.target.checked;
-  store.set('journal', state.journal ? '1' : '0');
+  prefs.set('journal', e.target.checked);
 });
 function showBargeInfo() {
   $('set-barge-enroll').hidden = !!state.profile;
@@ -1536,14 +1608,11 @@ function showBargeInfo() {
     : 'Sesin tanıtılmadığı için Nerv okurken mikrofonu dinlemez; susturmak için küreye dokun ya da Esc/boşluk tuşuna bas.';
 }
 $('set-barge-level').addEventListener('change', (e) => {
-  state.bargeLevel = e.target.value;
-  state.barge = null;
-  store.set('bargeLevel', state.bargeLevel);
+  prefs.set('bargeLevel', e.target.value);
 });
 $('set-barge-enroll').addEventListener('click', () => $('set-reenroll').click());
 $('set-barge').addEventListener('change', (e) => {
-  state.bargeIn = e.target.checked;
-  store.set('bargeIn', state.bargeIn ? '1' : '0');
+  prefs.set('bargeIn', e.target.checked);
 });
 $('set-onlyme').addEventListener('change', (e) => {
   state.onlyMe = e.target.checked;
@@ -1593,6 +1662,56 @@ $('set-logout').addEventListener('click', () => {
   showAuth('login');
 });
 
+// ---- Nerv 1.0: tercihler (cihazlar arasi), tema, arama, rehber, durum satiri ----------------
+
+/** Esitlenen bir tercihi sayfaya uygular (yerelde de saklar). Cihaza ozel olanlar burada yok. */
+function applyPref(key, v) {
+  const b = (x) => (x ? '1' : '0');
+  if (key === 'theme') store.set('theme', applyTheme(v));
+  else if (key === 'journal') { state.journal = !!v; store.set('journal', b(v)); }
+  else if (key === 'bargeIn') { state.bargeIn = !!v; store.set('bargeIn', b(v)); }
+  else if (key === 'bargeLevel') { state.bargeLevel = v; state.barge = null; store.set('bargeLevel', v); }
+  else if (key === 'noWake') { state.noWake = !!v; store.set('noWake', b(v)); if (state.running && !state.speaking) setOrb('listening', listeningText()); }
+  else if (key === 'endPace') { state.endPace = v; store.set('endPace', v); state.redemption = -1; applyEndSilence(); }
+  else if (key === 'tone') { state.tone = !!v; store.set('tone', b(v)); }
+  else if (key === 'hideEmpty') { document.body.classList.toggle('hide-empty', !!v); store.set('hideEmpty', b(v)); }
+  else if (key === 'rate') { store.set('rate', String(v)); mouth.configure({ rate: v }); }
+}
+const prefs = createPrefs({ api, apply: applyPref });
+const search = initSettingsSearch($);
+showVersion($, store);
+let stateLine = null;
+
+/** Giristen sonra bir kez: diger cihazlardaki secimler, durum satiri, ilk acilis rehberi. */
+async function afterAuthShell() {
+  await prefs.pull();
+  stateLine ||= startStateLine($, api);
+  runOnboarding({
+    $, api, store, prefs,
+    theme: () => document.documentElement.dataset.theme,
+    voiceOptions: (sel) => {
+      const list = mouth.deviceVoices();
+      if (!list.length) sel.append(Object.assign(document.createElement('option'), { value: '', textContent: 'Cihazın varsayılan sesi' }));
+      for (const v of list) sel.append(Object.assign(document.createElement('option'), { value: v.name, textContent: v.name }));
+      sel.value = mouth.deviceVoice?.name || '';
+    },
+    saveVoice: (name) => { store.set('deviceVoice', name); mouth.configure({ deviceVoice: name }); },
+    voiceTest: () => { unlockSpeech(); speak('Merhaba, ben Nerv. Sesim böyle; istersen başka bir ses seç.', { force: true }); },
+  });
+}
+
+$('set-end-pace').addEventListener('change', (e) => prefs.set('endPace', e.target.value));
+$('set-tone').addEventListener('change', (e) => { prefs.set('tone', e.target.checked); if (e.target.checked) heardTone(); });
+$('set-hide-empty').addEventListener('change', (e) => prefs.set('hideEmpty', e.target.checked));
+$('open-settings').addEventListener('click', () => {
+  search.reset();
+  $('set-end-pace').value = state.endPace;
+  $('set-tone').checked = state.tone;
+  $('set-hide-empty').checked = document.body.classList.contains('hide-empty');
+  themeCards($('set-themes'), document.documentElement.dataset.theme, (id) => prefs.set('theme', id));
+  showHelperUpdate($, api);
+});
+
 boot();
 
 // ---- Araya girme ve uyandirma ayarlari ----------------------------------------
@@ -1633,9 +1752,7 @@ $('set-nowake').addEventListener('change', (e) => {
     e.target.checked = false;
     return;
   }
-  state.noWake = e.target.checked;
-  store.set('noWake', state.noWake ? '1' : '0');
-  setOrb('listening', listeningText());
+  prefs.set('noWake', e.target.checked);
 });
 
 // Telefonda buyuk dokunma alani: Nerv okurken ana ekranda bos bir yere dokunmak da hemen susturur

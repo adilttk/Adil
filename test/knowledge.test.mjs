@@ -30,7 +30,7 @@ test('kayitlar onbellekli sabit oneke girer, saat ve gunluk arkada kalir', async
   await api(store, 'POST', '/api/kb', { kind: 'kimlik', title: 'Meslek', text: 'Örnek meslek: yazılım danışmanı.' });
 
   await api(store, 'POST', '/api/chat', { text: 'Nerv kuzenim ne iş yapıyordu' });
-  await api(store, 'POST', '/api/chat', { text: 'Nerv saat kaç' });
+  await api(store, 'POST', '/api/chat', { text: 'Nerv hava nasıl olacak' });
   const [p1, p2] = calls;
   assert.ok(Array.isArray(p1.system));
   assert.deepEqual(p1.system[0].cache_control, { type: 'ephemeral' });
@@ -88,7 +88,7 @@ test('kisa belgeler cekirdekte tam metin olarak gider', async () => {
   const store = makeStore();
   await api(store, 'POST', '/api/kb/doc', { title: 'Kısa not', text: 'Bu kısa bir örnek belge; mavi bisiklet garajda duruyor.' });
   assert.equal(calls.length, 0, 'kisa belge ozetlenmez');
-  await api(store, 'POST', '/api/chat', { text: 'Nerv merhaba' });
+  await api(store, 'POST', '/api/chat', { text: 'Nerv nasıl gidiyor' });
   assert.match(calls[0].system[0].text, /Kısa not \(tam metin\):\nBu kısa bir örnek belge; mavi bisiklet garajda duruyor\./);
 });
 

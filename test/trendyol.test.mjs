@@ -96,7 +96,7 @@ test('ozet: sayilar var, musteri bilgisi yok; basliklar dogru', async () => {
   for (const bad of ['Uydurmaad', 'Uydurma Sokak', '05000000000']) assert.equal(sys.includes(bad), false);
   // Trendyol'la ilgisiz soruda magaza verisi gonderilmez
   await call(store, 'DELETE', '/api/memory');
-  await api(store, 'POST', '/api/chat', { text: 'Nerv saat kaç' });
+  await api(store, 'POST', '/api/chat', { text: 'Nerv hava nasıl olacak' });
   assert.doesNotMatch([].concat(sent[1].system).map((b) => b.text).join('\n'), /Trendyol mağazası \(veri/);
 });
 

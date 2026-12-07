@@ -37,7 +37,7 @@ test('kademe dogru modele, dogru fiyatla gider; butce azalinca hizliya iner', as
 
   await chat(store, 'Nerv bunu derin düşün: şirket kurayım mı');
   assert.equal(calls[1].model, 'claude-opus-5-5');
-  await chat(store, 'Nerv saat kaç');
+  await chat(store, 'Nerv yarın hava güzel mi');
   assert.equal(calls[2].model, 'claude-haiku-5-5');
   assert.equal(calls[2].output_config.effort, 'low');
 

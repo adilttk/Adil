@@ -40,7 +40,7 @@ test('Claude web aramasiyla cagrilir ve harcama sayilir', async () => {
 test('arama payi dolunca arama kapanir, Claude devam eder', async () => {
   const calls = mockClaude('Tamam.');
   const store = makeStore({ [`spend:${month}`]: { total: 20, search: BUDGET.searchUsd, searches: 1200 } });
-  await chat(store, 'merhaba');
+  await chat(store, 'bugün ne yapsam');
   assert.equal(calls[0].tools, undefined);
 });
 
@@ -53,7 +53,7 @@ test('toplam butce dolunca ucretsiz Groq modeline dusulur ve soylenir', async ()
     return Response.json({ choices: [{ message: { content: 'Groq cevabi.' } }] });
   };
   try {
-    const r = await chat(store, 'merhaba');
+    const r = await chat(store, 'bugün ne yapsam');
     assert.equal(r.reply, 'Groq cevabi.');
     assert.match(r.notice, /bütçesi doldu/);
     assert.equal(calls.length, 0);

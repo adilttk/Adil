@@ -2,6 +2,8 @@
 
 Adil'in kişisel sesli yardımcısı. Sürekli dinler, **yalnızca Adil'in sesini** işler, "Nerv" diye seslenince sesli cevap verir.
 
+Sürüm **1.0**. Neler değişti: [DEGISIKLIKLER.md](DEGISIKLIKLER.md).
+
 ## Nasıl çalışır
 
 ```
@@ -29,6 +31,8 @@ Hepsi `Authorization: Bearer <şifre>` başlığı ister.
 | `GET/POST /api/kb`, `PUT/DELETE /api/kb/<id>`, `POST /api/kb/doc`, `GET /api/kb/doc/<id>`, `GET /api/kb/export`, `DELETE /api/kb?onay=hepsi`, `POST /api/kb/settings` | Kalıcı hafıza (Adil hakkında): kayıtlar, belgeler, dışa aktarma. Her sohbette istem önbelleğiyle gönderilir; uzun belgelerin yalnızca soruyla ilgili parçaları gider |
 | `GET/DELETE /api/trendyol`, `POST /api/trendyol/settings`, `POST /api/trendyol/test`, `GET /api/trendyol/announce`, `/api/trendyol/drafts[/id[/fill|prepare|send]]`, `POST /api/trendyol/images` | Trendyol: okuma, bildirim, onaylı ürün açma. Ayrıntı: [TRENDYOL.md](TRENDYOL.md). `GET /api/img/<id>` şifresiz (Trendyol ürün görselini oradan çeker) |
 | `GET /api/pc`, `POST /api/pc/pair` `{name}`, `POST /api/pc/active` `{id}`, `POST /api/pc/mode` `{id, work, password}`, `DELETE /api/pc/rules?id&key`, `DELETE /api/pc[?id=]` | Bilgisayar yardımcıları (birden çok makine; komutlar etkin olana gider). Yardımcının kendi uçları (`/api/pc/poll`, `/result`, `/hello`, `/bridge`, `/approval`) şifre değil cihaz anahtarı ister |
+| `GET/POST /api/prefs` | Cihazlar arası tercihler (tema, dinleme ayarları). Ses profili, eşik, kulaklık modu gibi cihaza özel ayarlar burada yok |
+| `POST /api/pc/update` `{id}` | Seçilen makineye "yardımcıyı güncelle" isteği koyar. Yardımcı dosyaları `/yardimci/manifest.json` listesiyle indirir, SHA-256 ile doğrular |
 | `GET /api/bridge`, `GET /api/bridge/read?id&from`, `POST /api/bridge/ask`, `/approve`, `/cancel`, `/new`, `/settings` | Claude köprüsü: soruyu etkin makinedeki Claude Code'a iletir, cevabı parça parça verir. Ayrıntı: [KOPRU-KURULUM.md](KOPRU-KURULUM.md) |
 | `GET/POST/DELETE /api/drive`, `POST /api/drive/connect`, `POST /api/drive/check`, `GET /api/drive/reports[/id]` | Google Drive raporları (salt okunur). Kurulum: [DRIVE-KURULUM.md](DRIVE-KURULUM.md). `GET /api/drive/callback` şifre istemez, tek kullanımlık `state` ile doğrulanır |
 

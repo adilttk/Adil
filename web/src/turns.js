@@ -17,6 +17,64 @@ export function isOwnVoice({ segStart, speaking, speakingEndedAt, barged }) {
   return segStart <= speakingEndedAt + ECHO_TAIL_MS; // konusurken ya da hemen sonra basladi
 }
 
+/**
+ * Konusma bitisi icin beklenen sessizlik (ms), uyarlanir:
+ * - kisa komutlar ("Nerv saat kac") hizli biter: taban (~500 ms)
+ * - uzun anlatimda dusunme duraklamalari bolmesin: +250 ms
+ * - son dakikalarda soz bolundugu goruldukce (splits) her biri +100 ms, en cok 900 ms
+ * @param {{speechMs:number, splits?:number, base?:number}} o
+ */
+export const END_SILENCE = { fast: 450, normal: 550, patient: 800 };
+export function endSilenceMs({ speechMs, splits = 0, base = END_SILENCE.normal }) {
+  let ms = base;
+  if (speechMs > 2500) ms += 250;
+  ms += Math.min(3, splits) * 100;
+  return Math.min(900, ms);
+}
+
+/**
+ * Bolunme takibi: bir parca bittikten hemen sonra (< 900 ms) yeni konusma baslarsa
+ * Adil cumlesini bitirmemis demektir. Zamanla unutulur (10 dk).
+ */
+export function splitTracker(now = () => Date.now()) {
+  let hits = [];
+  let lastEnd = null;
+  return {
+    end() { lastEnd = now(); },
+    start() {
+      const t = now();
+      if (lastEnd !== null && t - lastEnd < 900) hits.push(t);
+      lastEnd = null;
+    },
+    get count() {
+      const t = now();
+      hits = hits.filter((h) => t - h < 600_000);
+      return hits.length;
+    },
+  };
+}
+
+/**
+ * Parcanin sonundaki sessizligi kirpar (VAD bekleme suresi kadar sessizlik gonderilmesin).
+ * Sonda ~150 ms pay birakir. 16 kHz, 10 ms'lik pencerelerle enerji olcer.
+ */
+export function trimTail(audio, rate = 16000, keepMs = 150) {
+  const win = Math.round(rate / 100);
+  let peak = 0;
+  for (let i = 0; i < audio.length; i++) { const a = Math.abs(audio[i]); if (a > peak) peak = a; }
+  if (peak < 1e-4) return audio;
+  const floor = peak * 0.06;
+  let end = audio.length;
+  while (end - win > 0) {
+    let s = 0;
+    for (let i = end - win; i < end; i++) s += audio[i] * audio[i];
+    if (Math.sqrt(s / win) > floor) break;
+    end -= win;
+  }
+  const cut = Math.min(audio.length, end + Math.round((rate * keepMs) / 1000));
+  return cut < audio.length ? audio.subarray(0, cut) : audio;
+}
+
 /** Kesme hassasiyeti: Nerv okurken onu susturmak icin gereken konusma olasiligi ve kesintisiz sure. */
 export const BARGE_LEVELS = {
   dusuk: { prob: 0.9, ms: 1000 }, // zor kesilir (varsayilan): tir, motor, televizyon kesmez

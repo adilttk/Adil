@@ -87,7 +87,7 @@ test('kopru modu: is modundaki bagli makinede kendiliginden acik; yerel komutlar
     assert.equal(st.settings.auto, true);
     // "Claude'a sor" demeden dogrudan kopruye
     const r = await s.j('/api/chat', { method: 'POST', body: { text: 'Nerv node sürümünü söyle' } });
-    assert.equal(r.reply, "Claude'a soruyorum.");
+    assert.equal(r.reply, 'Bakıyorum.');
     const a = (await s.j('/api/pc/poll', { device: key })).commands[0].action;
     assert.equal(a.prompt, 'node sürümünü söyle');
     await s.call('/api/bridge/cancel', { method: 'POST' });
@@ -95,7 +95,7 @@ test('kopru modu: is modundaki bagli makinede kendiliginden acik; yerel komutlar
     const before = g.calls.length;
     for (const t of ['Nerv bunu hatırla: kahveyi şekersiz içerim', 'Nerv hava panelini aç']) {
       const x = await s.j('/api/chat', { method: 'POST', body: { text: t } });
-      assert.notEqual(x.reply, "Claude'a soruyorum.", t);
+      assert.notEqual(x.reply, 'Bakıyorum.', t);
     }
     assert.ok(g.calls.length > before, 'yerel komutlar Nerv beyninde islendi');
     // secim sunucuda saklanir

@@ -8,6 +8,7 @@
 //   node nerv-pc.mjs kopru <klasor>                            Claude koprusunun okuyacagi tek klasor
 //   node nerv-pc.mjs is-modu ac <klasor...> | kapat              is modunun yerel onayi
 //   node nerv-pc.mjs durdur                                    calisan yardimciyi durdurur
+//   node guncelle.mjs                                          dosyalari Nerv'den indirip SHA-256 ile dogrular
 //
 // Claude koprusu (kopru.mjs): Nerv'den gelen soruyu bu bilgisayardaki Claude Code'a salt okunur sorar.
 // Bu surumde YAPILMAYANLAR: dosya silme/tasima, istege bagli komut calistirma,
@@ -18,6 +19,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createBridge, checkWorkDirs, gitBashPath } from './kopru.mjs';
+import { applyUpdate } from './guncelle.mjs';
+
+/** Yardimcinin surumu: Nerv Ayarlar'da gosterilir, yenisi varsa "Yardimciyi guncelle" cikar. */
+export const HELPER_VERSION = '1.0.0';
 
 export const HOME_DIR = process.env.NERV_PC_DIR || path.join(process.env.LOCALAPPDATA || os.homedir(), 'NervPC');
 const CONFIG = path.join(HOME_DIR, 'config.json');
@@ -232,6 +237,17 @@ function run(p) {
   });
 }
 
+/** Guncellemeden sonra yeni dosyalarla yeniden baslar (kucuk pencerede). */
+function restartSelf() {
+  log({ olay: 'yeniden-basliyor' });
+  const bat = path.join(HOME_DIR, 'baslat.bat');
+  if (process.platform === 'win32' && fs.existsSync(bat)) {
+    spawn('cmd.exe', ['/d', '/c', 'start', '"Nerv PC Yardimcisi"', '/min', `"${bat}"`], { detached: true, stdio: 'ignore', windowsVerbatimArguments: true, cwd: HOME_DIR }).unref();
+  } else {
+    spawn(process.execPath, [path.join(HOME_DIR, 'nerv-pc.mjs')], { detached: true, stdio: 'ignore', cwd: HOME_DIR }).unref();
+  }
+}
+
 function readConfig() {
   let cfg;
   try { cfg = JSON.parse(fs.readFileSync(CONFIG, 'utf8')); } catch { return null; }
@@ -336,7 +352,7 @@ async function main(argv) {
   const gb = win ? gitBashPath() : null;
   if (win) log(gb ? { olay: 'git-bash', yol: gb } : { olay: 'uyari', mesaj: 'Git for Windows (Git Bash) bulunamadı: Claude komutları PowerShell aracıyla çalıştıracak. Sorun olursa Git for Windows kur (KOPRU-KURULUM.md).' });
   // Kopru bilgisi Nerv'e bildirilir (klasor ayarli mi); soru icerigi degil
-  await call(cfg, '/api/pc/hello', { bridge: { platform: process.platform, ...(win ? { gitBash: !!gb } : {}), dir: cfg.bridgeDir ? path.basename(cfg.bridgeDir) : null, ready: !!(cfg.bridgeDir && fs.existsSync(cfg.bridgeDir)), work: cfg.workMode === true, workDirs: (cfg.workDirs || []).map((d) => path.basename(d)) } }).catch(() => {});
+  await call(cfg, '/api/pc/hello', { bridge: { version: HELPER_VERSION, platform: process.platform, ...(win ? { gitBash: !!gb } : {}), dir: cfg.bridgeDir ? path.basename(cfg.bridgeDir) : null, ready: !!(cfg.bridgeDir && fs.existsSync(cfg.bridgeDir)), work: cfg.workMode === true, workDirs: (cfg.workDirs || []).map((d) => path.basename(d)) } }).catch(() => {});
   let wait = POLL_MS;
   for (;;) {
     if (fs.existsSync(STOP)) {
@@ -352,6 +368,25 @@ async function main(argv) {
           if (dry) { log({ olay: 'kopru', id: c.id, kuru: true }); continue; }
           // Beklenmez: calisirken iptal komutu da gelebilsin
           bridge.run({ ...c.action, id: c.action.job || c.id }, (part) => call(cfg, '/api/pc/bridge', part));
+          continue;
+        }
+        if (c.action?.do === 'guncelle') {
+          // Yalnizca Adil'in Ayarlar'daki dugmesiyle gelir. Claude isi surerken guncellenmez.
+          if (dry || bridge.busy()) {
+            const message = dry ? 'kuru çalışma: güncellenmedi' : 'Claude işi sürüyor; bitince tekrar dene.';
+            log({ olay: 'guncelle', ok: false, message });
+            await call(cfg, '/api/pc/result', { id: c.id, do: 'guncelle', ok: false, message }).catch(() => {});
+            continue;
+          }
+          try {
+            const r = await applyUpdate({ server: cfg.server, dir: HOME_DIR, log });
+            const message = r.changed.length ? `güncellendi: ${r.version}` : `zaten güncel: ${r.version}`;
+            await call(cfg, '/api/pc/result', { id: c.id, do: 'guncelle', ok: true, message }).catch(() => {});
+            if (r.changed.length) { restartSelf(); setTimeout(() => process.exit(0), 300); return; }
+          } catch (e) {
+            log({ olay: 'guncelle', ok: false, message: e.message });
+            await call(cfg, '/api/pc/result', { id: c.id, do: 'guncelle', ok: false, message: e.message }).catch(() => {});
+          }
           continue;
         }
         if (c.action?.do === 'claude_dur') {

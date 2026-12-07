@@ -1,0 +1,49 @@
+# Değişiklikler
+
+## 1.0 — kalıcı sürüm
+
+### Daha hızlı algı
+- **Konuşma bitişi uyarlanıyor:** Nerv sustuğunu artık 900 ms yerine yaklaşık **550 ms** sonra anlıyor.
+  Uzun anlatımda (2,5 sn'den uzun) ve sözün bölündüğünü fark edince (sustuktan sonraki 0,9 sn içinde yeniden konuşursan)
+  biraz daha bekliyor, en çok 900 ms. Ayarlar › Dinleme ve konuşma › **Konuşma bitişi**: Hızlı (450 ms), Normal (550 ms), Sabırlı (800 ms).
+- **Anında geri bildirim:** sustuğun an çekirdek yeşile döner ("Duydum") ve kısa bir tık sesi gelir (Ayarlar'dan kapatılabilir).
+  Duyduğu cümle, cevap gelmeden ekranda yazılır.
+- **Daha küçük ses dosyası:** sondaki sessizlik gönderilmeden kırpılır. Groq belgesine göre en düşük gecikme için WAV
+  önerildiğinden biçim WAV kaldı (16 kHz, tek kanal).
+- **Yazıya çevirme:** Groq'un en hızlı çok dilli modeli `whisper-large-v3-turbo` doğrudan kullanılıyor; model listesi
+  beklenmiyor (sunucu yeni açıldığında bir istek eksik). Dil `tr`, ipucu "Nerv". Model kalkarsa listeden yenisi seçilir.
+- **Hızlı yol:** saat, tarih, gün, selam, yalnızca "Nerv" ve "ayarları aç" modelsiz, anında cevaplanır. Köprü modunda da
+  bunlar sunucudaki Claude'a gitmez.
+- Köprü modunda iş isteğine kısa cevap: "Bakıyorum." Sonuç gelince en çok 2 kısa cümle okunur.
+- Ekranda gerçek ölçüm: "Sustuktan sonra: yazı … sn · ilk ses … sn" (Ayrıntılar'da aşama aşama süreler).
+
+### Görünüm
+- Üç tema, tek dokunuşla: **Enerji** (varsayılan: canlı elektrik mavisi, turuncu-altın vurgu, büyük parlayan çekirdek, ızgara yok),
+  **Gündüz** (açık zemin, koyu yazı, lacivert vurgu), **Sade** (çok büyük yazı ve çekirdek, tek renk, alt paneller gizli).
+- Hareket az ve yumuşak; cihazda "hareketi azalt" açıksa hiç yok. Yazılar daha büyük, aralar tutarlı, köşeler yuvarlak.
+- İçeriği "Boş" olan paneller gizlenebilir (varsayılan açık). Telefonda tek sütun.
+
+### Kullanım
+- **İlk açılış rehberi (4 adım):** mikrofon izni, ses seçimi, tema, köprü durumu.
+- **Durum satırı:** bağlı makine · mod (Köprü/Nerv) · güven düzeyi (Dikkatli/Rahat/Salt okunur).
+- Hata mesajları tek cümle ve ne yapılacağını söylüyor.
+- **Ayarlar bölümlere ayrıldı ve aranabilir:** Görünüm, Dinleme ve konuşma, Nerv'in sesi, Bilgisayar ve Claude köprüsü,
+  Hafıza, Ekranlar ve bağlantılar, Hesap ve cihaz.
+- Sürüm numarası ve "yenilikler" satırı (ana ekranda bir kez).
+- **Tercihler cihazlar arasında eşitleniyor** (tema, sürekli kayıt, kesme, "Nerv" demeden, konuşma bitişi, tık sesi, boş paneller, okuma hızı).
+  Ses profili, ses eşiği, kulaklık modu, ekranlar ve "sadece benim sesim" cihazda kalır.
+
+### Bilgisayar yardımcısı
+- Yardımcı sürümünü Nerv'e bildiriyor (1.0.0).
+- **Yardımcıyı güncelle** düğmesi: dosyalar yalnızca Nerv'in kendi sitesinden indirilir, her biri SHA-256 ile doğrulanır,
+  biri bile tutmazsa hiçbir dosya değişmez, eskiler yedeklenir, yardımcı yeniden başlar. Sessiz/otomatik güncelleme yok.
+- `guncelle.bat`: 1.0'dan eski yardımcıyı sunucuda tek komutla günceller (KOPRU-KURULUM.md › Güncelleme).
+
+### Belgeler
+- SES-KURULUM.md: anahtarsız en kolay yol (Edge) en başta; Azure 5 adıma indi (kart doğrulaması, F0, Emel/Ahmet sesleri).
+- `nerv-cloudflare.bat` tek adım: girişliyse tekrar giriş istemez, testler geçmezse yayınlamaz.
+
+### Bilerek yapılmayanlar
+- **Cihazda çalışan Türkçe ses (Piper):** 63 MB, ticari olmayan lisans, iPhone'da bellek hatası riski. Eklenmedi.
+- **Sürekli açık tek Claude süreci (stream-json girişi):** Claude Code komut satırının bu giriş biçimi belgelenmemiş;
+  belgelenmemiş biçime güvenilmedi. Köprü her soruda `--resume` ile aynı oturumu sürdürüyor.

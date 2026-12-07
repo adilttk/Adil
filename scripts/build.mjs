@@ -1,6 +1,8 @@
 // Sayfayi dist/ klasorune derler: kod paketlenir, modeller ve yardimci dosyalar kopyalanir.
 import { build } from 'esbuild';
-import { cp, mkdir, rm } from 'node:fs/promises';
+import { cp, mkdir, rm, readFile, writeFile } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { HELPER_FILES } from '../desktop/guncelle.mjs';
 
 const out = 'dist';
 await rm(out, { recursive: true, force: true });
@@ -27,4 +29,15 @@ await cp(`${vad}/silero_vad_v5.onnx`, `${out}/vad/silero_vad_v5.onnx`);
 
 const ortDist = 'node_modules/onnxruntime-web/dist';
 for (const f of ['ort-wasm-simd-threaded.wasm', 'ort-wasm-simd-threaded.mjs']) await cp(`${ortDist}/${f}`, `${out}/ort/${f}`);
+// Yardimci guncellemesi: dosyalar Nerv'in kendi sitesinden SHA-256 listesiyle sunulur
+await mkdir(`${out}/yardimci`, { recursive: true });
+const helperVersion = (await readFile('desktop/nerv-pc.mjs', 'utf8')).match(/HELPER_VERSION = '([^']+)'/)[1];
+const files = [];
+for (const name of HELPER_FILES) {
+  const buf = await readFile(`desktop/${name}`);
+  await writeFile(`${out}/yardimci/${name}`, buf);
+  files.push({ name, sha256: createHash('sha256').update(buf).digest('hex'), size: buf.length });
+}
+await writeFile(`${out}/yardimci/manifest.json`, JSON.stringify({ version: helperVersion, files }, null, 2));
+console.log(`yardimci ${helperVersion}: ${files.length} dosya`);
 console.log('dist hazir');
