@@ -187,3 +187,10 @@ body.compact .hud-top #hud-clock { display: none; }
 .pcdev { margin: 0; padding-left: 0; list-style: none; font-size: 14px; }
 .pcdev li { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; padding: 2px 0; }
 .pcdev input[type=radio] { width: auto; }
+.br-approvals { display: flex; flex-direction: column; gap: 6px; }
+.br-approval { border: 1px solid var(--warn); padding: 8px; background: rgba(255, 179, 71, .08); }
+.br-approval.hepsor { border-color: var(--bad); background: rgba(255, 92, 108, .1); }
+.br-cmd { white-space: pre-wrap; word-break: break-all; font-family: var(--mono); font-size: 13px; margin: 6px 0; color: var(--text); }
+.pcwork { flex-basis: 100%; padding-left: 22px; font-size: 13px; }
+.pcwork input { width: auto; padding: 6px; }
+.pill.warn { color: var(--warn); border-color: var(--warn); }

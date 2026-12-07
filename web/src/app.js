@@ -471,6 +471,16 @@ async function onSegment(audio) {
   const own = isOwnVoice({ segStart: state.segStart, speaking: state.speaking, speakingEndedAt: state.speakingEndedAt, barged: state.barged });
   state.barged = false;
   if (own) return;
+  // Claude is modunda "her seferinde sor" onayi bekliyorsa: ses kayitli profille karsilastirilir.
+  // Yalnizca esigi gecen ses "spk=1" ile gider; Nerv'in kendi sesi yukarida zaten elendi.
+  if (bridge.needsVoiceCheck() && state.profile && !state.onlyMe) {
+    let spk = false;
+    if (seconds >= MIN_VERIFY_SECONDS) {
+      await ensureSpeaker();
+      spk = cosine(await embed(ort, state.speakerSession, audio), state.profile) >= state.threshold;
+    }
+    return sendToBrain(audio, { spk });
+  }
   if (!state.onlyMe || !state.profile) return sendToBrain(audio);
   if (seconds < MIN_VERIFY_SECONDS) return setOrb('listening', listeningText());
 
@@ -492,16 +502,17 @@ async function onSegment(audio) {
   }
   state.lastRejected = null;
   $('its-me').hidden = true;
+  const spkOk = true; // buraya gelen parca profil esigini gecti
   // Kabul edilen her parcayla profil biraz daha sana benzesin
   if (score < 0.9) {
     state.profile = l2norm(state.profile.map((v, i) => v * 0.95 + e[i] * 0.05));
     store.set('profile', JSON.stringify(Array.from(state.profile)));
   }
-  await sendToBrain(audio);
+  await sendToBrain(audio, { spk: spkOk && bridge.needsVoiceCheck() });
 }
 
 /** Adil'in sesi oldugu kesinlesen parcayi buluta gonderir; cevabi geldikce cumle cumle okur. */
-async function sendToBrain(audio) {
+async function sendToBrain(audio, { spk = false } = {}) {
   setOrb('mine', 'Seni duydum');
   setDiag({ sent: `${clock()} gönderiliyor...` });
   setOrb('thinking', 'Düşünüyorum...');
@@ -519,7 +530,7 @@ async function sendToBrain(audio) {
   };
   let result;
   try {
-    result = await api(`/api/hear?active=${active ? 1 : 0}&journal=${state.journal ? 1 : 0}&screens=${screenList().length}`, {
+    result = await api(`/api/hear?active=${active ? 1 : 0}&journal=${state.journal ? 1 : 0}&screens=${screenList().length}${spk ? '&spk=1' : ''}`, {
       method: 'POST',
       headers: { 'content-type': 'audio/wav', accept: 'application/x-ndjson' },
       body: encodeWav(audio, SAMPLE_RATE),
@@ -1321,6 +1332,50 @@ async function showPc() {
         showPc();
       });
       li.append(pick, name, del);
+      // Is modu (yazma + onayli komut): makine basina, sifre yeniden girilerek
+      const work = document.createElement('div');
+      work.className = 'pcwork';
+      const wbtn = document.createElement('button');
+      wbtn.className = 'link mini-btn';
+      wbtn.textContent = d.workMode ? 'İş modunu kapat' : 'İş modunu aç…';
+      const wtxt = document.createElement('span');
+      wtxt.textContent = d.workMode ? (d.bridge?.work ? ' İŞ MODU AÇIK' : ' İş modu Nerv’de açık, makinede kapalı (node nerv-pc.mjs is-modu ac)') : ' Salt okunur';
+      wbtn.addEventListener('click', async () => {
+        const setMode = (work, password) => api('/api/pc/mode', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ id: d.id, work, password }) });
+        try {
+          if (d.workMode) { await setMode(false); return showPc(); }
+          if (!confirm(`"${d.name}" için İŞ MODU açılsın mı?
+
+Claude bu makinede çalışma klasörlerinde dosya oluşturup düzenleyebilir. Komut çalıştırma, klasör dışına yazma her seferinde onayına gelir; silme, üzerine yazma, gönderme, yayınlama, ödeme ve sistem işlemleri hatırlanmaz, her seferinde ekrandan onay ister.
+
+Makinede de ayrıca açılmalıdır.`)) return;
+          const pw = document.createElement('input');
+          pw.type = 'password';
+          pw.placeholder = 'Nerv şifren';
+          pw.autocomplete = 'current-password';
+          const ok = document.createElement('button');
+          ok.textContent = 'İş modunu aç';
+          ok.addEventListener('click', async () => {
+            try { await setMode(true, pw.value); showPc(); } catch (err) { $('set-pc-info').textContent = err.message; }
+            pw.value = '';
+          });
+          work.append(pw, ok);
+          pw.focus();
+        } catch (err) { $('set-pc-info').textContent = err.message; }
+      });
+      work.append(wbtn, wtxt);
+      for (const r of d.rules || []) {
+        const rule = document.createElement('div');
+        rule.className = 'note';
+        rule.textContent = `Hep izinli: ${r} `;
+        const x = document.createElement('button');
+        x.className = 'link mini-btn';
+        x.textContent = 'Sil';
+        x.addEventListener('click', async () => { await api(`/api/pc/rules?id=${encodeURIComponent(d.id)}&key=${encodeURIComponent(r)}`, { method: 'DELETE' }).catch((err) => { $('set-pc-info').textContent = err.message; }); showPc(); });
+        rule.append(x);
+        work.append(rule);
+      }
+      li.append(work);
       return li;
     }));
     $('set-pc-log').replaceChildren(...s.log.slice().reverse().map((l) => {

@@ -32,6 +32,29 @@ export function firstSpoken(text, done = false) {
 
 export function initBridge({ $, api, log, speak, refreshPanels }) {
   const live = { id: null, q: '', text: '', status: null, error: null, spoken: false };
+  let approvals = []; // bekleyen is modu onaylari
+  const announced = new Set();
+  const TIER = { sor: 'Onay gerekiyor', hepsor: 'Her seferinde onay (hatırlanmaz)' };
+
+  /** Yeni onay istegini ekrana ve kisaca sese verir. */
+  function setApprovals(list) {
+    approvals = list || [];
+    for (const a of approvals) {
+      if (announced.has(a.id)) continue;
+      announced.add(a.id);
+      log('err', `Claude izin istiyor (${TIER[a.tier]}): ${a.summary} — ${a.detail}`);
+      const short = a.detail.length > 80 ? `${a.detail.slice(0, 80)}…` : a.detail;
+      speak(`Claude izin istiyor: ${a.summary}. ${short}. ${a.tier === 'hepsor' ? 'Ekrandaki onay düğmesine bas.' : 'Onaylıyor musun?'}`);
+      refreshPanels();
+    }
+  }
+
+  async function decide(id, allow, remember = false) {
+    await api('/api/bridge/approve', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ id, allow, remember }) });
+    approvals = approvals.filter((a) => a.id !== id);
+    notify();
+    refreshPanels();
+  }
   let timer = null;
   let status = null;
   const listeners = new Set();
@@ -45,6 +68,7 @@ export function initBridge({ $, api, log, speak, refreshPanels }) {
       live.text += r.text || '';
       live.status = r.status;
       live.error = r.error || null;
+      if (r.approvals) setApprovals(r.approvals);
       const done = r.status !== 'running' && r.status !== 'queued';
       if (!live.spoken && live.text) {
         const s = firstSpoken(live.text, done);
@@ -104,6 +128,7 @@ export function initBridge({ $, api, log, speak, refreshPanels }) {
 
   async function panel(body) {
     status = await api('/api/bridge');
+    setApprovals(status.approvals);
     // Sayfa yenilendiyse calisan isi yakala
     if (status.job && !live.id && (status.job.status === 'running' || status.job.status === 'queued')) follow(status.job.id, status.job.q);
     const s = status;
@@ -112,7 +137,36 @@ export function initBridge({ $, api, log, speak, refreshPanels }) {
       el('span', s.online ? 'pill ok' : 'pill bad', !s.paired ? 'Yardımcı yok' : s.online ? `Bağlı · ${s.device || ''}` : `Çevrimdışı · ${s.device || ''}`),
       el('span', 'pill', s.ready ? `Klasör: ${s.dir}` : 'Klasör seçilmedi'),
       ...(s.settings.mode ? [el('span', 'pill ok', 'Köprü modu')] : []),
+      ...(s.work ? [el('span', s.workLocal ? 'pill warn' : 'pill bad', s.workLocal ? 'İŞ MODU' : 'İş modu: makinede kapalı')] : []),
     );
+    // Bekleyen onaylar: tam olarak ne yapilacagi (komutun kendisi, hedef yol)
+    const apBox = el('div', 'br-approvals');
+    const renderApprovals = () => {
+      apBox.replaceChildren(...approvals.map((a) => {
+        const card = el('div', `br-approval ${a.tier}`);
+        card.append(el('b', '', `${TIER[a.tier]}: ${a.summary}`), el('div', 'note', a.reason), el('pre', 'br-cmd', a.detail));
+        const yes = el('button', 'primary', 'Onayla');
+        const no = el('button', '', 'Reddet');
+        yes.addEventListener('click', () => { if (a.tier !== 'hepsor' || confirm(`Bu işlem geri alınamayabilir:
+
+${a.detail}
+
+Onaylıyor musun?`)) decide(a.id, true).catch((e) => log('err', e.message)); });
+        no.addEventListener('click', () => decide(a.id, false).catch((e) => log('err', e.message)));
+        const row = el('div', 'br-ask');
+        row.append(yes, no);
+        if (a.rememberable) {
+          const always = el('button', '', 'Bunu hep yap');
+          always.title = 'Bu komut kalıbı bu makinede bir daha sorulmaz (Ayarlar’dan silinebilir)';
+          always.addEventListener('click', () => decide(a.id, true, true).catch((e) => log('err', e.message)));
+          row.append(always);
+        }
+        card.append(row);
+        return card;
+      }));
+    };
+    renderApprovals();
+    listeners.add(renderApprovals);
     const out = el('div', 'br-live');
     const meta = el('div', 'note');
     const render = () => {
@@ -150,8 +204,13 @@ export function initBridge({ $, api, log, speak, refreshPanels }) {
       d.append(el('summary', '', `${new Date(h.at).toLocaleString('tr-TR', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' })} · ${h.q.slice(0, 80)}`), el('div', 'br-ans', h.a || h.error || ''));
       hist.append(d);
     }
-    body.replaceChildren(head, meta, out, form, hist, el('p', 'note', `Claude aboneliğinle çalışır; Nerv'in aylık bütçesinden düşmez.${s.session ? ' Konuşma sürüyor.' : ''}`));
-    return () => listeners.delete(render);
+    const audit = el('details', 'note br-hist');
+    audit.append(el('summary', '', `İzin günlüğü (${(s.audit || []).length})`));
+    const ul = el('ul', 'plain');
+    for (const e of s.audit || []) ul.append(el('li', e.karar === 'ret' || e.ok === false ? 'bad' : '', `${(e.t || '').slice(11, 19)} ${e.olay}${e.tool ? ` ${e.tool}` : ''}${e.kademe ? ` [${e.kademe}]` : ''}${e.karar ? ` → ${e.karar}` : ''}${e.via ? ` (${e.via})` : ''} ${e.detail || ''}`));
+    audit.append(ul);
+    body.replaceChildren(head, apBox, meta, out, form, hist, ...(s.work || (s.audit || []).length ? [audit] : []), el('p', 'note', `Claude aboneliğinle çalışır; Nerv'in aylık bütçesinden düşmez.${s.session ? ' Konuşma sürüyor.' : ''}`));
+    return () => { listeners.delete(render); listeners.delete(renderApprovals); };
   }
 
   // ---- Ayarlar ----
@@ -174,5 +233,16 @@ export function initBridge({ $, api, log, speak, refreshPanels }) {
   $('set-br-mode').addEventListener('change', save);
   $('set-br-memory').addEventListener('change', save);
 
-  return { panel, onAction, ask, cancel, showSettings, busy: () => !!timer };
+  // Onay beklerken, canli is olmasa da (sayfa yenilendi vb.) 3 sn'de bir bak
+  setInterval(async () => {
+    if (timer || !approvals.length) return;
+    try { setApprovals((await api('/api/bridge')).approvals); notify(); } catch { /* sonra */ }
+  }, 3000);
+
+  return {
+    panel, onAction, ask, cancel, showSettings,
+    busy: () => !!timer,
+    /** "Her seferinde sor" onayi bekleniyor mu (sesli onay icin konusmaci dogrulamasi gerekir) */
+    needsVoiceCheck: () => approvals.some((a) => a.tier === 'hepsor'),
+  };
 }
