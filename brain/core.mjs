@@ -5,11 +5,13 @@
 import { createHash, pbkdf2Sync, randomBytes, timingSafeEqual } from 'node:crypto';
 import Anthropic from '@anthropic-ai/sdk';
 import { DriveError, driveStatus, saveDrive, authUrl, finishAuth, disconnectDrive, syncDrive, changesSpeech, readSpeech, projectsSpeech, expectedFor, syncIfStale } from './drive.mjs';
-import { pushStatus, markHere, addSub, removeSub, savePushPrefs, notify } from './push.mjs';
+import { pushSubs, pushStatus, markHere, addSub, removeSub, savePushPrefs, notify } from './push.mjs';
 import { devTurn, devPart, devStatus, decideDev, requestPublish, requestRollback, cancelDev, takeDevAnnouncements } from './gelistir.mjs';
 import { BEYIN, projectsBrief, projectStates, loadTasks, createTask, flushTasks, taskResult, takeTaskAnnouncements } from './beyin.mjs';
 import { TtsError, ttsStatus, saveTts, synthesize } from './tts.mjs';
 import { TyError, TY_ASK_RE, tyStatus, saveTy, removeTy, tyTest, tySnapshot, snapshotText, takeAnnouncements, searchCategories, searchBrands, categoryAttributes, cargoProviders, listDrafts, getDraft, newDraft, updateDraft, deleteDraft, draftFromText, draftSpeech, missingFields, validateDraft, prepareSend, submitDraft, readLog, checkBatches, saveImage, loadImage } from './trendyol.mjs';
+import { pollHoldMs, waitQueue } from './devices.mjs';
+import { isQuota, quotaResponse } from './kota.mjs';
 import { devices, deviceFromRequest, pairDevice, removeDevice, setActive, queuePc, takeQueue, deviceHello, pcStatus, setWorkMode, removeRule, setTrust, activeDevice, isOnline, queueTo } from './devices.mjs';
 import { getPrefs, savePrefs } from './prefs.mjs';
 import { BridgeError, bridgeSettings, saveBridgeSettings, bridgeStatus, startBridge, bridgePart, bridgeRead, cancelBridge, newTopic, helloInfo, bridgeIntent, createApproval, approvalStatus, decideApproval, answerApproval, pendingApprovals, effectiveMode } from './bridge.mjs';
@@ -1280,7 +1282,12 @@ export async function handle(req, store) {
     if (['/api/pc/poll', '/api/pc/result', '/api/pc/hello', '/api/pc/bridge', '/api/pc/approval', '/api/pc/dev'].includes(path)) {
       const dev = await deviceFromRequest(store, req);
       if (!dev) return json({ error: 'Cihaz anahtarı geçersiz.' }, 401);
-      if (path === '/api/pc/poll' && req.method === 'GET') return json({ commands: await takeQueue(store, dev) });
+      if (path === '/api/pc/poll' && req.method === 'GET') {
+        let commands = await takeQueue(store, dev);
+        const hold = pollHoldMs(url.searchParams.get('wait'));
+        if (!commands.length && hold && (await waitQueue(dev.id, hold))) commands = await takeQueue(store, dev);
+        return json({ commands });
+      }
       if (path === '/api/pc/approval' && req.method === 'GET') return json(await approvalStatus(store, dev, url.searchParams.get('id') || ''));
       if (req.method !== 'POST') return json({ error: 'Bulunamadı.' }, 404);
       const body = await req.json().catch(() => ({}));
@@ -1474,7 +1481,11 @@ export async function handle(req, store) {
     }
     // Bildirimler (Web Push): abonelik, tercihler, deneme; sayfa gorunurken bildirim gitmesin diye "buradayim"
     if (path === '/api/push' && req.method === 'GET') return json(await pushStatus(store));
-    if (path === '/api/push/here' && req.method === 'POST') { await markHere(store); return json({ ok: true }); }
+    if (path === '/api/push/here' && req.method === 'POST') {
+      const subs = (await pushSubs(store)).length;
+      if (subs) await markHere(store);
+      return json({ ok: true, subs });
+    }
     if (path === '/api/push/subscribe' && req.method === 'POST') {
       const b = await req.json().catch(() => ({}));
       const origin = new URL(req.url).origin;
@@ -1658,6 +1669,8 @@ function errorResponse(e) {
     if (e instanceof Anthropic.AuthenticationError) return json({ error: 'Claude anahtarı geçersiz.' }, 502);
     if (e instanceof Anthropic.RateLimitError) return json({ error: 'Claude kullanım sınırına takıldık, biraz sonra tekrar dene.' }, 429);
     console.error('nerv hata:', e);
-    return json({ error: 'Beyinde bir hata oldu.', detail: String(e.message || e).slice(0, 200) }, 500);
+    // Cloudflare ucretsiz plan gunluk sinirlari (istek, satir yazma): nedenini acikca soyle
+    if (isQuota(e)) return quotaResponse(e);
+    return json({ error: 'Beyinde bir hata oldu.', detail: String(e?.message || e).slice(0, 200), code: 'beyin' }, 500);
   }
 }

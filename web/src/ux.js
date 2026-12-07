@@ -1,7 +1,7 @@
 // Kullanicinin gordugu kisa yazilar ve saf yardimcilar: hatalar, surum, yenilikler, ayar arama.
 // Tarayicidan bagimsiz (Node testlerinde de calisir).
 
-export const VERSION = '1.2.0';
+export const VERSION = '1.2.1';
 /** Ana ekranda bir kez, Ayarlar'da her zaman gorunen tek satir. */
 export const NEWS = 'Telefona uygulama gibi kur (adres/kur) ve onayları bildirim olarak al; "Nerv, kendini geliştir" ile konuşarak geliştirme.';
 
@@ -55,4 +55,12 @@ export function newer(a, b) {
     if ((pa[i] || 0) !== (pb[i] || 0)) return (pa[i] || 0) > (pb[i] || 0);
   }
   return false;
+}
+
+/** Acilista beyne ulasilamazsa ekranda yazan neden. */
+export function bootError(e) {
+  if (!e?.status) return globalThis.navigator?.onLine === false ? 'İnternet bağlantısı yok. Bağlanınca "Tekrar dene"ye bas.' : `Beyne ulaşılamadı (bağlantı kurulamadı). ${e?.message || ''} "Tekrar dene"ye bas.`.trim();
+  if (e.code === 'kota') return e.message;
+  if (e.code === 'json-degil') return 'Sunucudan beklenmeyen bir cevap geldi; eski sürüm önbellekte olabilir. Sayfayı yenile.';
+  return `Sunucu hata verdi (${e.status}): ${e.message}`;
 }

@@ -184,8 +184,8 @@ test('guncelleme: hepsi SHA-256 ile dogrulanir, eskiler yedeklenir; biri tutmazs
 });
 
 test('surum ve yazilar: surum 1.0, karsilastirma, tek cumlelik hatalar, ayar arama, durum satiri', () => {
-  assert.equal(VERSION, '1.2.0');
-  assert.equal(HELPER_VERSION, '1.2.0');
+  assert.equal(VERSION, '1.2.1');
+  assert.equal(HELPER_VERSION, '1.2.1');
   for (const f of HELPER_FILES) assert.ok(fs.existsSync(path.join('desktop', f)), f);
   for (const [a, b] of [['1.0.1', '1.0.0'], ['1.0.0', '1.0.0'], ['0.9', '1.0'], ['1.10.0', '1.9.9']]) assert.equal(webNewer(a, b), newer(a, b), `${a} ${b}`);
   assert.equal(newer('1.10.0', '1.9.9'), true);

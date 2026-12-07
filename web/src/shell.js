@@ -98,11 +98,12 @@ export function startStateLine($, api) {
   };
   let last = null;
   const tick = async () => {
+    if (document.hidden && last) return;
     try { last = await api('/api/bridge'); } catch { /* son bilineni goster */ }
     draw(last);
   };
   tick();
-  setInterval(tick, 15000);
+  setInterval(tick, 30000);
   return { refresh: tick, last: () => last };
 }
 

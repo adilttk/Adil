@@ -13,7 +13,7 @@ import { initPanels, slotFrom, TYPES } from './panels.js';
 import { createMouth, splitSentences } from './voice.js';
 import { initTrendyol } from './trendyol-ui.js';
 import { initBridge } from './bridge-ui.js';
-import { friendlyError } from './ux.js';
+import { friendlyError, bootError } from './ux.js';
 import { applyTheme, themeCards, createPrefs, initSettingsSearch, startStateLine, showVersion, showHelperUpdate, runOnboarding } from './shell.js';
 import { voiceLimiter, DETAIL_RE } from '../../brain/voicecut.mjs';
 import { forVoice } from '../../brain/sesli.mjs';
@@ -216,12 +216,21 @@ async function api(path, options = {}) {
       clearTimeout(timer);
     }
   }
-  const data = await res.json().catch(() => ({}));
+  const json = /json/.test(res.headers.get('content-type') || '');
+  const data = await res.json().catch(() => null);
   clearTimeout(timer);
   if (!res.ok) {
-    const msg = data.error || `Sunucu hatası (${res.status}).`;
-    const err = new Error(data.detail ? `${msg} Ayrıntı: ${data.detail}` : msg);
+    const msg = data?.error || `Sunucu hata verdi (${res.status}).`;
+    const err = new Error(data?.code === 'kota' ? msg : data?.detail ? `${msg} Ayrıntı: ${data.detail}` : msg);
     err.status = res.status;
+    err.code = data?.code || (data ? null : 'json-degil');
+    throw err;
+  }
+  if (!json || data === null) {
+    // /api istegine sayfa (HTML) geldiyse: eski surum onbellekte ya da yanlis adres
+    const err = new Error('Sunucudan beklenmeyen bir cevap geldi; eski sürüm önbellekte olabilir. Sayfayı yenile.');
+    err.status = res.status;
+    err.code = 'json-degil';
     throw err;
   }
   return data;
@@ -276,10 +285,16 @@ async function boot() {
   let status;
   try {
     status = await api('/api/status');
-  } catch {
+  } catch (e) {
     show('auth');
-    $('auth-lead').textContent = 'Beyne ulaşılamadı. İnternet bağlantını kontrol edip sayfayı yenile.';
+    // Nedeni ayirt et: baglanti yok / sunucu hatasi (kod) / sinir doldu / beklenmeyen cevap
+    $('auth-lead').textContent = bootError(e);
     $('auth-form').hidden = true;
+    if (!$('auth-retry')) {
+      const b = Object.assign(document.createElement('button'), { id: 'auth-retry', className: 'primary', textContent: 'Tekrar dene' });
+      b.onclick = () => location.reload();
+      $('auth-lead').after(b);
+    }
     return;
   }
   if (!status.configured) return showAuth('setup');
@@ -879,7 +894,7 @@ setInterval(async () => {
 
 // Trendyol: yeni siparis / soru / urun sonucu (ekranda; Ayarlar'da aciksa sesli)
 setInterval(async () => {
-  if (!state.password || $('view-main').hidden) return;
+  if (!state.password || $('view-main').hidden || document.hidden) return;
   try { await trendyol.poll({ canSpeak: state.mode === 'listen' && !state.speaking }); } catch { /* sonra tekrar */ }
 }, 30000);
 

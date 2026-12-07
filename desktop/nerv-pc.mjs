@@ -25,13 +25,14 @@ import { applyUpdate } from './guncelle.mjs';
 import { createDev } from './gelistir.mjs';
 
 /** Yardimcinin surumu: Nerv Ayarlar'da gosterilir, yenisi varsa "Yardimciyi guncelle" cikar. */
-export const HELPER_VERSION = '1.2.0';
+export const HELPER_VERSION = '1.2.1';
 
 export const HOME_DIR = process.env.NERV_PC_DIR || path.join(process.env.LOCALAPPDATA || os.homedir(), 'NervPC');
 const CONFIG = path.join(HOME_DIR, 'config.json');
 const LOG = path.join(HOME_DIR, 'nerv-pc.log');
 const STOP = path.join(HOME_DIR, 'DURDUR');
 const POLL_MS = 2000;
+const POLL_WAIT_S = 25;
 export const DEFAULT_SERVER = 'https://nerv.ahmettetik-tr.workers.dev';
 
 /** Girilen adres gecerli bir https adresi degilse (ya da bos ise) varsayilan Nerv adresi kullanilir. */
@@ -309,14 +310,14 @@ function readConfig() {
   return cfg;
 }
 
-async function call(cfg, p, body) {
+async function call(cfg, p, body, timeoutMs = 15000) {
   let res;
   try {
     res = await fetch(new URL(p, cfg.server), {
       method: body ? 'POST' : 'GET',
       headers: { 'x-nerv-device': cfg.key, ...(body ? { 'content-type': 'application/json' } : {}) },
       body: body ? JSON.stringify(body) : undefined,
-      signal: AbortSignal.timeout(15000),
+      signal: AbortSignal.timeout(timeoutMs),
     });
   } catch {
     throw new Error(`Ağ sorunu: ${cfg.server} adresine ulaşılamadı. İnternet bağlantısını kontrol et.`);
@@ -446,8 +447,11 @@ async function main(argv) {
       return;
     }
     try {
-      const { commands = [] } = await call(cfg, '/api/pc/poll');
-      wait = POLL_MS;
+      // Uzun bekleme: sunucu is gelene ya da 25 sn dolana kadar bekletir (Cloudflare ucretsiz gunluk istek siniri).
+      // Sunucu bekletmeden hemen dondurduyse (eski sunucu) eski hizda (2 sn) sorulur.
+      const t0 = Date.now();
+      const { commands = [] } = await call(cfg, `/api/pc/poll?wait=${POLL_WAIT_S}`, undefined, (POLL_WAIT_S + 15) * 1000);
+      wait = commands.length || Date.now() - t0 > 1500 ? 100 : POLL_MS;
       for (const c of commands) {
         if (c.action?.do === 'claude_sor') {
           if (dry) { log({ olay: 'kopru', id: c.id, kuru: true }); continue; }

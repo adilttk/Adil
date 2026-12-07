@@ -11,7 +11,7 @@ const subtle = () => globalThis.crypto.subtle;
 
 export const PUSH = {
   maxSubs: 10,
-  hereMs: 25_000, // sayfa bu kadar yakin zamanda gorunur+odakli bildirdiyse bildirim yok
+  hereMs: 45_000, // sayfa bu kadar yakin zamanda gorunur+odakli bildirdiyse bildirim yok (sayfa 30 sn'de bir bildirir)
   timeoutMs: 8000,
 };
 

@@ -10,6 +10,31 @@ const MAX_DEVICES = 5;
 const sha256 = (s) => createHash('sha256').update(String(s)).digest('hex');
 const qkey = (id) => `pcqueue:${id}`;
 
+// Uzun bekleme (long-poll): yardimcinin "is var mi" istegi, kuyruga is gelene ya da sure dolana kadar bekletilir.
+// Boylece 2 sn'de bir istek yerine ~25 sn'de bir istek gider (Cloudflare ucretsiz gunluk sinir).
+// Bekleyenler ayni Durable Object (ayni surec) icinde tutulur; queuePc/queueTo onlari uyandirir.
+const waiters = new Map(); // makine id -> Set<resolve>
+let defaultHoldMs = 0;
+/** Yeni parametre gondermeyen eski yardimcilar icin bekletme suresi (eskilerin istek zaman asimi 15 sn). */
+export function setPollHold(ms) { defaultHoldMs = Math.max(0, Math.min(Number(ms) || 0, 12_000)); }
+export function pollHoldMs(waitParam) {
+  const w = Number(waitParam);
+  return Number.isFinite(w) && w > 0 ? Math.min(w, 25) * 1000 : defaultHoldMs;
+}
+export function waitQueue(id, ms) {
+  if (!ms) return Promise.resolve(false);
+  return new Promise((resolve) => {
+    const set = waiters.get(id) || new Set();
+    waiters.set(id, set);
+    const done = (v) => { clearTimeout(t); set.delete(done); if (!set.size) waiters.delete(id); resolve(v); };
+    const t = setTimeout(() => done(false), ms);
+    set.add(done);
+  });
+}
+function wake(id) {
+  for (const done of [...(waiters.get(id) || [])]) done(true);
+}
+
 export async function devices(store) {
   const list = await store.get('pcs');
   if (Array.isArray(list)) return list;
@@ -95,6 +120,7 @@ export async function queuePc(store, actions) {
   const queue = ((await store.get(qkey(dev.id))) || []).filter((c) => now - c.at < PC_STALE_MS);
   for (const action of actions) queue.push({ id: randomBytes(6).toString('hex'), at: now, action });
   await store.set(qkey(dev.id), queue.slice(-20));
+  wake(dev.id);
   return true;
 }
 
@@ -106,6 +132,7 @@ export async function queueTo(store, id, actions) {
   const queue = ((await store.get(qkey(dev.id))) || []).filter((c) => now - c.at < PC_STALE_MS);
   for (const action of actions) queue.push({ id: randomBytes(6).toString('hex'), at: now, action });
   await store.set(qkey(dev.id), queue.slice(-20));
+  wake(dev.id);
   return dev;
 }
 

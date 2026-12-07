@@ -1,5 +1,18 @@
 # Değişiklikler
 
+## 1.2.1 — "Beyne ulaşılamadı" arızası (Cloudflare günlük sınırı)
+- **Neden:** Cloudflare ücretsiz planında Durable Object için günde 100.000 istek sınırı var.
+  Eski worker her ayar okuma/yazmayı ayrı istek sayıyordu ve yardımcı 2 sn'de bir soruyordu; sınır doldu.
+  Sınır her gün 03:00'te (Türkiye saati) sıfırlanır.
+- **Düzeltme:**
+  - `/api` isteği bütünüyle Durable Object'in içinde işlenir: bir istek = tek Durable Object isteği.
+  - Yardımcı 1.2.1 "uzun bekleme" kullanır: komut yoksa sunucu 25 sn bekletir, komut gelince hemen cevap verir.
+    Eski yardımcılar da 10 sn bekletilir.
+  - Sayfa görünmüyorken (arka planda, telefon kilitli) arka plan sorguları durur; birkaç sorgu seyrekleşti.
+  - Sınır dolunca bile cevap JSON'dur ve sayfa nedenini söyler.
+    Mesajlar ayrı: bağlantı yok, sunucu hata verdi (kod), günlük sınır doldu, eski sürüm önbellekte. Yanında "Tekrar dene" düğmesi var.
+  - Service worker `/api` isteklerine hiç dokunmaz (testle güvence altında).
+
 ## 1.2 — Nerv'i konuşarak geliştirme, telefona kurulum ve bildirimler
 - **Telefona uygulama gibi kur:** `/kur` sayfası (ve ilk açılış rehberi) cihazı tanır.
   - iPhone Safari'de iki adımı çizimle gösterir: Paylaş, sonra "Ana Ekrana Ekle".

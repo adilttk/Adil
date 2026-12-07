@@ -28,13 +28,15 @@ export function initNotify({ $, api, show, onClose }) {
   const post = (path, data = {}) => api(path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(data) });
 
   // ---- Sayfa acik sinyali: gorunur ve odakliyken bildirim gonderilmez ----
+  // Bildirim alan cihaz yoksa 10 dakika sorulmaz (gereksiz istek olmasin)
   let lastHere = 0;
+  let quietUntil = 0;
   const here = () => {
-    if (document.visibilityState !== 'visible' || !document.hasFocus() || Date.now() - lastHere < 10_000) return;
+    if (document.visibilityState !== 'visible' || !document.hasFocus() || Date.now() - lastHere < 20_000 || Date.now() < quietUntil) return;
     lastHere = Date.now();
-    post('/api/push/here').catch(() => {});
+    post('/api/push/here').then((r) => { if (r && r.subs === 0) quietUntil = Date.now() + 10 * 60_000; }).catch(() => {});
   };
-  setInterval(here, 15_000);
+  setInterval(here, 30_000);
   window.addEventListener('focus', here);
   document.addEventListener('visibilitychange', here);
 

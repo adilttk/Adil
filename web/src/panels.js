@@ -131,7 +131,7 @@ export function initPanels(ctx) {
       case 'hafiza': return poll(body, 120000, hafiza);
       case 'trendyol': return poll(body, 60000, (b) => ctx.trendyolPanel(b));
       case 'kopru': return pollKeep(body, 20000, (b) => ctx.bridgePanel(b));
-      case 'gelistirme': return pollKeep(body, 5000, gelistirme);
+      case 'gelistirme': return pollKeep(body, 10000, gelistirme);
       case 'web': return web(body, cfg, title);
       default: body.append(el('p', 'note', 'Boş panel. Köşeden içerik seç.'));
         return null;
@@ -141,7 +141,8 @@ export function initPanels(ctx) {
   function poll(body, ms, fn) {
     let alive = true;
     const tick = async () => {
-      if (!alive) return;
+      // Sayfa gorunmuyorken sorulmaz (Cloudflare ucretsiz gunluk istek siniri)
+      if (!alive || document.hidden) return;
       try { await fn(body); } catch (e) { body.replaceChildren(el('p', 'note', e.message)); }
     };
     tick();
@@ -154,7 +155,7 @@ export function initPanels(ctx) {
     let alive = true;
     let clean = null;
     const tick = async () => {
-      if (!alive || body.contains(document.activeElement)) return;
+      if (!alive || document.hidden || body.contains(document.activeElement)) return;
       try {
         const next = await fn(body);
         clean?.();
