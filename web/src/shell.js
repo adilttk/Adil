@@ -1,5 +1,6 @@
 // Nerv 1.0 kabugu: tema, cihazlar arasi tercihler, ayar arama, ilk acilis rehberi,
 // ust durum satiri, yenilikler ve yardimci guncelleme dugmesi.
+import { installGuide, isStandalone } from './install.js';
 import { VERSION, NEWS, THEMES, matchesQuery, stateLine, newer } from './ux.js';
 
 const THEME_COLOR = { enerji: '#060b24', gunduz: '#f3f5f9', sade: '#0d0e12' };
@@ -224,12 +225,22 @@ export function runOnboarding(ctx, { force = false } = {}) {
       },
     },
   ];
+  // Uygulama olarak acilmadiysa: telefona/bilgisayara kurulum adimi
+  if (!isStandalone()) {
+    steps.push({
+      title: 'Uygulama gibi kur',
+      text: 'Nerv tam ekran açılsın ve onay isteklerini bildirim olarak al.',
+      body: (b) => { installGuide(b); },
+    });
+  }
   let i = 0;
   const done = () => { box.hidden = true; store.set('onboarded', '1'); };
   const draw = () => {
     const s = steps[i];
-    box.querySelectorAll('.ob-steps i').forEach((el, k) => el.classList.toggle('on', k <= i));
-    $('ob-title').textContent = `${i + 1}/4 · ${s.title}`;
+    const dots = box.querySelector('.ob-steps');
+    if (dots.children.length !== steps.length) dots.replaceChildren(...steps.map(() => document.createElement('i')));
+    dots.querySelectorAll('i').forEach((el, k) => el.classList.toggle('on', k <= i));
+    $('ob-title').textContent = `${i + 1}/${steps.length} · ${s.title}`;
     $('ob-text').textContent = s.text;
     const body = $('ob-body');
     body.replaceChildren();

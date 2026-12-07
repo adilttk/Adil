@@ -5,6 +5,7 @@
 import { createHash, pbkdf2Sync, randomBytes, timingSafeEqual } from 'node:crypto';
 import Anthropic from '@anthropic-ai/sdk';
 import { DriveError, driveStatus, saveDrive, authUrl, finishAuth, disconnectDrive, syncDrive, changesSpeech, readSpeech, projectsSpeech, expectedFor, syncIfStale } from './drive.mjs';
+import { pushStatus, markHere, addSub, removeSub, savePushPrefs, notify } from './push.mjs';
 import { devTurn, devPart, devStatus, decideDev, requestPublish, requestRollback, cancelDev, takeDevAnnouncements } from './gelistir.mjs';
 import { BEYIN, projectsBrief, projectStates, loadTasks, createTask, flushTasks, taskResult, takeTaskAnnouncements } from './beyin.mjs';
 import { TtsError, ttsStatus, saveTts, synthesize } from './tts.mjs';
@@ -1470,6 +1471,28 @@ export async function handle(req, store) {
       await syncIfStale(store, summarizer(store, config), BEYIN.staleMs);
       await flushTasks(store);
       return json({ done: await takeTaskAnnouncements(store), dev: await takeDevAnnouncements(store) });
+    }
+    // Bildirimler (Web Push): abonelik, tercihler, deneme; sayfa gorunurken bildirim gitmesin diye "buradayim"
+    if (path === '/api/push' && req.method === 'GET') return json(await pushStatus(store));
+    if (path === '/api/push/here' && req.method === 'POST') { await markHere(store); return json({ ok: true }); }
+    if (path === '/api/push/subscribe' && req.method === 'POST') {
+      const b = await req.json().catch(() => ({}));
+      const origin = new URL(req.url).origin;
+      if (origin.startsWith('https://')) await store.set('push:origin', origin);
+      try { return json({ ok: true, ...(await addSub(store, b)), ...(await pushStatus(store)) }); } catch (e) { return json({ error: e.message }, 400); }
+    }
+    if (path === '/api/push/remove' && req.method === 'POST') {
+      const b = await req.json().catch(() => ({}));
+      await removeSub(store, String(b.id || ''));
+      return json(await pushStatus(store));
+    }
+    if (path === '/api/push/prefs' && req.method === 'POST') {
+      await savePushPrefs(store, await req.json().catch(() => ({})));
+      return json(await pushStatus(store));
+    }
+    if (path === '/api/push/test' && req.method === 'POST') {
+      const r = await notify(store, { kind: 'deneme', title: 'Nerv', body: 'Bildirimler çalışıyor.', url: '/', tag: 'deneme' }, { force: true, origin: new URL(req.url).origin.startsWith('https://') ? new URL(req.url).origin : undefined });
+      return json({ ...r, ...(await pushStatus(store)) });
     }
     // Gelistirme paneli ve ekran dugmeleri (guvenlik dosyasi degistiyse yayin onayi yalnizca buradan)
     if (path === '/api/dev' && req.method === 'GET') return json(await devStatus(store));

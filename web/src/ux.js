@@ -3,7 +3,7 @@
 
 export const VERSION = '1.2.0';
 /** Ana ekranda bir kez, Ayarlar'da her zaman gorunen tek satir. */
-export const NEWS = 'Nerv kendini geliştirebilir: "Nerv, kendini geliştir: …", "yayınla", "geri al" (sunucuda kurulum: GELISTIRME.md).';
+export const NEWS = 'Telefona uygulama gibi kur (adres/kur) ve onayları bildirim olarak al; "Nerv, kendini geliştir" ile konuşarak geliştirme.';
 
 export const THEMES = [
   { id: 'enerji', name: 'Enerji', hint: 'Canlı mavi, turuncu vurgu' },

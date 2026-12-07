@@ -7,7 +7,7 @@ import { handle } from '../brain/core.mjs';
 
 const PORT = Number(process.env.PORT || 8788);
 const DIR = process.env.NERV_STORE_DIR || '.dev-store';
-const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.mjs': 'text/javascript', '.css': 'text/css', '.wasm': 'application/wasm', '.onnx': 'application/octet-stream', '.svg': 'image/svg+xml', '.webmanifest': 'application/manifest+json' };
+const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.mjs': 'text/javascript', '.css': 'text/css', '.wasm': 'application/wasm', '.onnx': 'application/octet-stream', '.svg': 'image/svg+xml', '.webmanifest': 'application/manifest+json', '.png': 'image/png', '.json': 'application/json' };
 
 await mkdir(DIR, { recursive: true });
 const store = {
@@ -28,7 +28,9 @@ createServer(async (req, res) => {
     if (response.body) for await (const chunk of response.body) res.write(chunk);
     return res.end();
   }
-  const path = normalize(url.pathname === '/' ? '/index.html' : url.pathname).replace(/^(\.\.[/\\])+/, '');
+  let path = normalize(url.pathname === '/' ? '/index.html' : url.pathname).replace(/^(\.\.[/\\])+/, '');
+  // Cloudflare gibi: uzantisiz adres (/kur) ayni adli .html dosyasina gider
+  if (!extname(path)) path = `${path}.html`;
   try {
     const data = await readFile(join('dist', path));
     res.writeHead(200, { 'content-type': TYPES[extname(path)] || 'application/octet-stream' });

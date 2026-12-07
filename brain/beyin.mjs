@@ -5,6 +5,7 @@
 // klasorune YENI dosya olarak yazar (nerv-pc.mjs > writeTask). Bu dosya saf fonksiyonlar ve
 // sunucu tarafindaki gorev kuyrugunu icerir.
 import { devices, isOnline, queueTo } from './devices.mjs';
+import { notify } from './push.mjs';
 
 export const BEYIN = {
   maxTasks: 60, // saklanan gorev kaydi
@@ -209,6 +210,7 @@ export async function trackTasks(store, index) {
   }
   await saveTasks(store, tasks);
   if (done.length) await store.set('beyin:announce', [...((await store.get('beyin:announce')) || []), ...done].slice(-10));
+  if (done.length) await notify(store, { kind: 'gorev', title: 'Nerv', body: done.length === 1 ? `${done[0].proje} projesi bir görevi tamamladı.` : `${done.length} proje görevi tamamlandı.`, url: '/', tag: 'gorev' });
   return done;
 }
 

@@ -6,6 +6,7 @@
 // cevaplardan yalnizca izin verilen alanlar secilir (beyaz liste).
 // Belgeler: https://developers.trendyol.com/v2.0/ (2026-12-07'de okundu)
 
+import { notify } from './push.mjs';
 const BASE = { prod: 'https://apigw.trendyol.com', stage: 'https://stageapigw.trendyol.com' };
 const base = (env) => globalThis.process?.env?.NERV_TRENDYOL_BASE || BASE[env] || BASE.prod;
 
@@ -328,6 +329,8 @@ export async function tyCheck(store) {
     questions: [...new Set([...(snap.questions ? qids : []), ...(seen?.questions || [])])].slice(-500),
   });
   if (news.length) await announce(store, news);
+  // Bildirimde musteri sorusunun metni yok (kisisel veri olabilir)
+  if (news.length) await notify(store, { kind: 'trendyol', title: 'Trendyol', body: news.map((n) => (n.kind === 'siparis' ? n.text : 'Yeni müşteri sorusu var.')).join(' '), url: '/', tag: 'trendyol' });
   return { news };
 }
 

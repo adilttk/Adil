@@ -3,6 +3,8 @@
 // Kopru cagrilari Adil'in Claude aboneligiyle calisir; Nerv'in aylik API butcesinden dusmez.
 import { randomBytes } from 'node:crypto';
 import { activeDevice, isOnline, getRules, addRule } from './devices.mjs';
+import { notify } from './push.mjs';
+import { approvalQuestion } from './sesli.mjs';
 
 const QUEUE_WAIT_MS = 45_000; // yardimci soruyu bu surede almadiysa is duser
 const SILENT_MS = 60_000; // calisirken bu kadar parca gelmezse is duser
@@ -130,6 +132,8 @@ export async function bridgePart(store, body = {}, devId = null) {
   if (body.done) {
     if (typeof body.result === "string" && body.result) next.result = body.result.slice(0, MAX_TEXT);
     await finish(store, next, { ok: !!body.ok, error: body.ok ? null : String(body.error || 'Claude cevap veremedi.').slice(0, 300), cost: typeof body.cost === 'number' ? body.cost : null, denials: Number(body.denials) || 0 });
+    // Uzun is bitti: istege bagli bilgi bildirimi (varsayilan kapali)
+    if (Date.now() - (job.at || 0) > 60_000) await notify(store, { kind: 'is', title: 'Nerv', body: body.ok ? 'Claude işini bitirdi. Bakar mısın?' : 'Claude işi bitiremedi. Bakar mısın?', url: '/', tag: `is-${job.id}` });
     return { cancel: false };
   }
   await store.set('bridge:job', next);
@@ -278,6 +282,8 @@ export async function createApproval(store, dev, body = {}) {
   const list = (await allApprovals(store)).filter((x) => x.id !== id && Date.now() - x.at < 24 * 3600_000).slice(-50);
   await store.set('bridge:approvals', [...list, a]);
   await addAudit(store, [{ t: new Date().toISOString(), job: job.id, olay: 'onay-istendi', tool: a.tool, kademe: tier, detail: a.detail.slice(0, 300) }]);
+  // Telefona bildirim: "her seferinde onay" kademesi hep, "sor" kademesi ayarla. Metin kisa; yol/komut yok.
+  await notify(store, { kind: tier === 'hepsor' ? 'onay-c' : 'onay-b', title: 'Nerv izin istiyor', body: approvalQuestion(a), url: `/?onay=${id}`, tag: `onay-${id}` });
   return { ok: true };
 }
 

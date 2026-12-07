@@ -9,7 +9,7 @@
 <meta name="apple-mobile-web-app-title" content="Nerv">
 <meta name="theme-color" content="#060b24">
 <link rel="manifest" href="/manifest.webmanifest">
-<link rel="apple-touch-icon" href="/icon.svg">
+<link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png">
 <link rel="icon" href="/icon.svg" type="image/svg+xml">
 <title>Nerv</title>
 <link rel="stylesheet" href="/app.css">
@@ -98,6 +98,15 @@
     <p id="report-meta" class="score"></p>
     <button id="report-read" class="primary">🔊 Özeti sesli oku</button>
     <article id="report-body" class="report"></article>
+  </section>
+
+  <!-- Onay ekrani (bildirimden acilir) -->
+  <section id="view-onay" class="view" hidden>
+    <header>
+      <span class="brand">Onay</span>
+      <button id="close-onay" class="ghost">Kapat</button>
+    </header>
+    <div id="onay-box"></div>
   </section>
 
   <!-- Trendyol urun taslagi -->
@@ -310,6 +319,28 @@
       <button id="set-ty-off" hidden>Bağlantıyı kaldır</button>
     </div>
     </section>
+    <section class="sec" id="sec-push" aria-label="Bildirimler">
+      <h3>Bildirimler</h3>
+    <div class="col">
+      <span>Bu cihazda bildirimler<small>Claude ekrandan onay isteyince ya da Nerv yayın/geri alma onayı beklerken telefonuna bildirim gelir; dokununca onay ekranı açılır. Nerv sayfası o an açık ve öndeyse bildirim gelmez. iPhone'da yalnızca ana ekrana eklenmiş Nerv'de çalışır (iOS 16.4 ve sonrası). <b id="set-push-info"></b></small></span>
+      <label>Cihaz adı<input id="set-push-name" type="text" autocomplete="off" maxlength="40" placeholder="iPhone, Bilgisayar..."></label>
+      <div class="row-btns"><button id="set-push-on" class="primary">Bu cihazda bildirimleri aç</button><button id="set-push-off" hidden>Bu cihazda kapat</button><button id="set-push-test" hidden>Deneme bildirimi gönder</button></div>
+      <ul id="set-push-devices" class="plain pcdev"></ul>
+    </div>
+    <div class="col">
+      <span>Ne zaman bildirim gelsin<small>"Her seferinde onay" isteyen işler ve yayın/geri alma onayları her zaman bildirilir. Diğerleri isteğe bağlı.</small></span>
+      <label class="row"><span>"Onay gerekiyor" kademesi<small>Hatırlanabilen, daha az riskli onaylar.</small></span><input type="checkbox" id="set-push-sor"></label>
+      <label class="row"><span>Uzun iş bitti<small>Claude'un bir dakikadan uzun süren işi ya da geliştirme işi bitince.</small></span><input type="checkbox" id="set-push-isler"></label>
+      <label class="row"><span>Proje görevi tamamlandı<small>Nerv-Beyin'deki bir görev bitince.</small></span><input type="checkbox" id="set-push-gorevler"></label>
+      <label class="row"><span>Yeni Trendyol siparişi ya da sorusu<small>Müşteri sorusunun metni bildirimde yazmaz.</small></span><input type="checkbox" id="set-push-trendyol"></label>
+      <label class="row"><span>Sessiz saatler<small>Bu saatlerde (Türkiye saati) hiçbir bildirim gelmez, onaylar da.</small></span><input type="checkbox" id="set-push-quiet"></label>
+      <div class="row-btns"><label>Başlangıç<input id="set-push-from" type="time" value="23:00"></label><label>Bitiş<input id="set-push-to" type="time" value="08:00"></label></div>
+    </div>
+    <div class="col">
+      <span>Telefona kur<small>Nerv'i telefonuna uygulama gibi ekle. Telefonda şu adresi aç: <b id="set-kur-url"></b> ya da aşağıdaki rehberi izle.</small></span>
+      <div id="set-kur-box"></div>
+    </div>
+    </section>
     <section class="sec" id="sec-account" aria-label="Hesap ve cihaz">
       <h3>Hesap ve cihaz</h3>
     <p id="set-spend" class="note">Bu ayın harcaması yükleniyor...</p>
@@ -321,6 +352,7 @@
     </section>
     <p id="set-noresult" class="set-empty" hidden>Eşleşen ayar yok.</p>
   </section>
+  <div id="update-bar" class="update-bar" hidden role="status"><span>Yeni sürüm hazır.</span><button id="update-reload" class="primary">Yenile</button></div>
   <div id="onboard" class="onboard" hidden role="dialog" aria-modal="true" aria-labelledby="ob-title">
     <div class="ob-card">
       <div class="ob-steps"><i></i><i></i><i></i><i></i></div>

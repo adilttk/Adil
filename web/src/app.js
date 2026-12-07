@@ -17,6 +17,10 @@ import { friendlyError } from './ux.js';
 import { applyTheme, themeCards, createPrefs, initSettingsSearch, startStateLine, showVersion, showHelperUpdate, runOnboarding } from './shell.js';
 import { voiceLimiter, DETAIL_RE } from '../../brain/voicecut.mjs';
 import { forVoice } from '../../brain/sesli.mjs';
+import { initNotify } from './notify-ui.js';
+import { captureInstallPrompt } from './install.js';
+
+captureInstallPrompt();
 
 const $ = (id) => document.getElementById(id);
 const store = {
@@ -99,7 +103,7 @@ function loadProfile() {
 // ---- Ekranlar ------------------------------------------------------------
 
 function show(view) {
-  for (const v of ['auth', 'enroll', 'main', 'settings', 'agenda', 'report', 'tydraft']) $(`view-${v}`).hidden = v !== view;
+  for (const v of ['auth', 'enroll', 'main', 'settings', 'agenda', 'report', 'tydraft', 'onay']) $(`view-${v}`).hidden = v !== view;
   document.body.dataset.view = view;
 }
 
@@ -121,6 +125,8 @@ const bridge = initBridge({
   speak: (t) => speak(t),
   refreshPanels: () => panels?.refresh('kopru'),
 });
+// Bildirimler, bildirimden acilan onay ekrani, "yeni surum hazir" seridi
+const notifyUi = initNotify({ $, api, show: (v) => show(v), onClose: () => show('main') });
 const CONTENT_ALIASES = { claude: 'kopru', koprusu: 'kopru', claudekoprusu: 'kopru', magaza: 'trendyol', siparis: 'trendyol', siparisler: 'trendyol', hafizam: 'hafiza', altin: 'doviz', kur: 'doviz', dolar: 'doviz', site: 'web', sayfa: 'web', chrome: 'web', arastirmalar: 'arastirma', proje: 'projeler', rapor: 'raporlar', drive: 'raporlar', gecmis: 'sohbet', konusma: 'sohbet', not: 'notlar', bilgisayarim: 'bilgisayar', butce: 'harcama', saat: 'saat' };
 function contentFrom(s) {
   const t = String(s || '').toLocaleLowerCase('tr').replace(/ğ/g, 'g').replace(/ü/g, 'u').replace(/ş/g, 's').replace(/ı/g, 'i').replace(/ö/g, 'o').replace(/ç/g, 'c').replace(/[^a-z]/g, '');
@@ -344,6 +350,8 @@ function afterAuth() {
     panels.refresh();
   }
   autoKopruPanel();
+  notifyUi.openFromUrl();
+  notifyUi.checkUpdate();
   afterAuthShell();
 }
 
@@ -382,7 +390,7 @@ $('toggle-panels').addEventListener('click', () => {
 window.matchMedia('(max-width: 700px)').addEventListener?.('change', applyCompact);
 
 // Indirilen modeller (yaklasik 23 MB) telefonda kalici onbellekte tutulsun; sonraki acilislar hizli
-if ('serviceWorker' in navigator && location.protocol === 'https:') {
+if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) {
   navigator.serviceWorker.register('/sw.js').catch(() => {});
 }
 
@@ -1658,6 +1666,7 @@ $('set-pc-unpair').addEventListener('click', async () => {
 });
 
 $('open-settings').addEventListener('click', () => {
+  notifyUi.renderSettings().catch(() => {});
   showSpend();
   showPc();
   bridge.showSettings();

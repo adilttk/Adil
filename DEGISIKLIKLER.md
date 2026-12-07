@@ -1,6 +1,20 @@
 # Değişiklikler
 
-## 1.2 — Nerv'i konuşarak geliştirme
+## 1.2 — Nerv'i konuşarak geliştirme, telefona kurulum ve bildirimler
+- **Telefona uygulama gibi kur:** `/kur` sayfası (ve ilk açılış rehberi) cihazı tanır.
+  - iPhone Safari'de iki adımı çizimle gösterir: Paylaş, sonra "Ana Ekrana Ekle".
+  - iPhone'da başka tarayıcıdaysan "Safari ile aç" der.
+  - Android ve bilgisayarda tek "Yükle" düğmesi var.
+  - Bilgisayarda telefon için QR kod çıkar; QR yalnızca site adresini içerir.
+  - Gerçek PNG simgeler ve maskable simge eklendi; yeni sürüm gelince "Yeni sürüm hazır, Yenile" şeridi çıkar.
+- **Onay bildirimleri (Web Push):** Ayarlar › Bildirimler › "Bu cihazda bildirimleri aç".
+  - Bildirim gelenler: "her seferinde onay" isteyen işler ve yayın/geri alma onayları.
+  - "Onay gerekiyor" kademesi ile bilgi bildirimleri isteğe bağlı: uzun iş bitti, proje görevi tamamlandı, Trendyol sipariş/soru. Sessiz saatler ayarlanabilir.
+  - Nerv sayfası açık ve öndeyse bildirim gelmez.
+  - Bildirim kısa ve insan gibi; yol, komut ya da müşteri bilgisi içermez.
+  - Dokununca onay ekranı açılır: tam ayrıntı ve büyük Onayla/Reddet düğmeleri. Ekran giriş ister, onay süreli ve tek kullanımlık.
+  - Sunucu anahtarı (VAPID) yalnızca sunucuda durur; içerik RFC 8291 ile şifrelenir.
+  - Ayrıntı: TELEFON-KURULUM.md.
 - "Nerv, kendini geliştir: …": Claude Code, sunucudaki Nerv reposunda ayrı bir dalda değişikliği yapar.
   Yardımcı testleri ve build'i çalıştırır, değişikliği o dalda commit'ler. Nerv özeti ve test sonucunu söyler.
 - "Nerv, yayınla": sunucu, bu commit için test ve build geçtiyse onay ister. Onaydan sonra yardımcı önceki sürümü kaydeder,

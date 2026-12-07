@@ -6,6 +6,7 @@
 // Guvenlik dosyalarina dokunan degisikligin yayini YALNIZCA ekrandaki dugmeyle onaylanir (ses/yazi kabul edilmez).
 import { randomBytes } from 'node:crypto';
 import { devices, isOnline, queueTo } from './devices.mjs';
+import { notify } from './push.mjs';
 
 export const DEV = {
   approvalTtlMs: 15 * 60 * 1000,
@@ -71,6 +72,7 @@ async function setDev(store, dev) {
 }
 async function announce(store, text) {
   await store.set('dev:announce', [...((await store.get('dev:announce')) || []), text].slice(-5));
+  await notify(store, { kind: 'is', title: 'Nerv geliştirme', body: 'Geliştirme işinde yeni durum var. Bakar mısın?', url: '/', tag: 'gelistirme' });
 }
 export async function takeDevAnnouncements(store) {
   const list = (await store.get('dev:announce')) || [];
@@ -200,6 +202,7 @@ export async function requestPublish(store, now = Date.now()) {
   dev.approval = { id: randomBytes(6).toString('hex'), kind: 'yayin', screenOnly, at: now };
   dev.status = 'onay-bekliyor';
   await setDev(store, dev);
+  await notify(store, { kind: 'yayin', title: 'Nerv', body: screenOnly ? 'Yeni sürüm hazır; güvenlik dosyaları değişti. Bakar mısın?' : 'Yeni sürümü yayınlayayım mı?', url: `/?onay=${dev.approval.id}`, tag: 'gelistirme' });
   return screenOnly
     ? 'Güvenlik dosyaları değişti. Yayını yalnızca ekrandaki Geliştirme kartından onaylayabilirsin.'
     : `Yayına hazır: ${dev.files.length} dosya. Onaylıyor musun? "Evet" de ya da ekrandan onayla.`;
@@ -214,6 +217,7 @@ export async function requestRollback(store, now = Date.now()) {
   if (dev.status === 'onay-bekliyor') return 'Önce bekleyen yayın onayını cevapla.';
   dev.approval = { id: randomBytes(6).toString('hex'), kind: 'geri', screenOnly: false, at: now };
   await setDev(store, dev);
+  await notify(store, { kind: 'yayin', title: 'Nerv', body: 'Önceki sürüme döneyim mi?', url: `/?onay=${dev.approval.id}`, tag: 'gelistirme' });
   return 'Son yayını geri alıp önceki sürüme döneyim mi? "Evet" de ya da ekrandan onayla.';
 }
 

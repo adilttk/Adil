@@ -5,6 +5,7 @@ import { createHash } from 'node:crypto';
 import { HELPER_FILES } from '../desktop/guncelle.mjs';
 
 const out = 'dist';
+const BUILD = `${Date.now().toString(36)}-${createHash('sha256').update(String(Math.random())).digest('hex').slice(0, 6)}`;
 await rm(out, { recursive: true, force: true });
 await mkdir(`${out}/vad`, { recursive: true });
 await mkdir(`${out}/ort`, { recursive: true });
@@ -17,7 +18,13 @@ await build({
   target: ['safari16', 'chrome110'],
   outfile: `${out}/app.js`,
   logLevel: 'info',
+  define: { __NERV_BUILD__: JSON.stringify(BUILD) },
 });
+// Kurulum sayfasi (/kur): girissiz, ayri kucuk paket
+await build({ entryPoints: ['web/src/kur-page.js'], bundle: true, format: 'esm', minify: true, target: ['safari16', 'chrome110'], outfile: `${out}/kur.js`, logLevel: 'warning' });
+await cp('web/kur.html', `${out}/kur.html`);
+// Acik kalan sayfa yeni surumu buradan anlar ("Yeni surum hazir, yenile")
+await writeFile(`${out}/surum.json`, JSON.stringify({ build: BUILD }));
 
 await cp('web/index.html', `${out}/index.html`);
 await cp('web/app.css', `${out}/app.css`);
