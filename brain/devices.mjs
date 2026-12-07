@@ -1,0 +1,126 @@
+// Bilgisayar yardimcilari (ev bilgisayari, bulut Windows sunucu...).
+// Her makinenin kendi cihaz anahtari vardir; sunucuda yalnizca anahtarin ozeti saklanir.
+// Komutlar (ve Claude koprusu) Ayarlar'da secilen ETKIN makineye gider.
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
+
+export const PC_STALE_MS = 60_000; // bu kadar eski komut artik calistirilmaz
+export const PC_SEEN_MS = 30_000; // "son gorulme" en fazla bu siklikla yazilir
+export const PC_ONLINE_MS = 90_000; // bu sure icinde gorulduyse bagli sayilir
+const MAX_DEVICES = 5;
+const sha256 = (s) => createHash('sha256').update(String(s)).digest('hex');
+const qkey = (id) => `pcqueue:${id}`;
+
+export async function devices(store) {
+  const list = await store.get('pcs');
+  if (Array.isArray(list)) return list;
+  // Eski tek-makine kaydi varsa listeye tasinir
+  const old = await store.get('pc');
+  if (old?.hash) {
+    const moved = [{ id: 'pc1', name: 'Bilgisayar', hash: old.hash, createdAt: old.createdAt || Date.now(), seenAt: old.seenAt || null }];
+    await store.set('pcs', moved);
+    await store.set('pc:active', 'pc1');
+    await store.set('pc', null);
+    return moved;
+  }
+  return [];
+}
+
+export const isOnline = (d, now = Date.now()) => !!(d?.seenAt && now - d.seenAt < PC_ONLINE_MS);
+
+/** Etkin makine: Ayarlar'da secilen; secilen yoksa ilk makine. */
+export async function activeDevice(store) {
+  const list = await devices(store);
+  const id = await store.get('pc:active');
+  return list.find((d) => d.id === id) || list[0] || null;
+}
+
+async function saveDevice(store, dev) {
+  const list = await devices(store);
+  await store.set('pcs', list.map((d) => (d.id === dev.id ? dev : d)));
+}
+
+/** x-nerv-device basligindan makineyi bulur; gecersizse null. Gorulme zamanini da yazar. */
+export async function deviceFromRequest(store, req) {
+  const key = req.headers.get('x-nerv-device') || '';
+  if (key.length < 20) return null;
+  const a = Buffer.from(sha256(key), 'hex');
+  const dev = (await devices(store)).find((d) => {
+    const b = Buffer.from(d.hash, 'hex');
+    return a.length === b.length && timingSafeEqual(a, b);
+  });
+  if (!dev) return null;
+  const now = Date.now();
+  if (!dev.seenAt || now - dev.seenAt > PC_SEEN_MS) {
+    dev.seenAt = now;
+    await saveDevice(store, dev);
+  }
+  return dev;
+}
+
+/** Yeni anahtar uretir. Ayni adli makine varsa onun anahtari yenilenir (eskisi gecersiz olur). */
+export async function pairDevice(store, name) {
+  const n = String(name || '').trim().slice(0, 40) || 'Bilgisayar';
+  const list = await devices(store);
+  const key = randomBytes(24).toString('base64url');
+  const same = list.find((d) => d.name.toLocaleLowerCase('tr') === n.toLocaleLowerCase('tr'));
+  if (!same && list.length >= MAX_DEVICES) throw new Error(`En fazla ${MAX_DEVICES} makine eşleşebilir; önce birini kaldır.`);
+  const dev = { id: same?.id || `pc${randomBytes(3).toString('hex')}`, name: n, hash: sha256(key), createdAt: Date.now(), seenAt: null };
+  await store.set('pcs', same ? list.map((d) => (d.id === same.id ? dev : d)) : [...list, dev]);
+  await store.set(qkey(dev.id), []);
+  if (!same && !list.length) await store.set('pc:active', dev.id);
+  return { key, device: publicDevice(dev) };
+}
+
+export async function removeDevice(store, id = null) {
+  const list = await devices(store);
+  const keep = id ? list.filter((d) => d.id !== id) : [];
+  for (const d of list) if (!keep.includes(d)) await store.set(qkey(d.id), []);
+  await store.set('pcs', keep);
+  await store.set('pcqueue', []);
+  const act = await store.get('pc:active');
+  if (!keep.find((d) => d.id === act)) await store.set('pc:active', keep[0]?.id || null);
+}
+
+export async function setActive(store, id) {
+  const list = await devices(store);
+  if (!list.find((d) => d.id === id)) throw new Error('Böyle bir makine yok.');
+  await store.set('pc:active', id);
+}
+
+/** Komutlari etkin makinenin kuyruguna koyar. Esles(me)mis ise false. */
+export async function queuePc(store, actions) {
+  const dev = await activeDevice(store);
+  if (!dev) return false;
+  const now = Date.now();
+  const queue = ((await store.get(qkey(dev.id))) || []).filter((c) => now - c.at < PC_STALE_MS);
+  for (const action of actions) queue.push({ id: randomBytes(6).toString('hex'), at: now, action });
+  await store.set(qkey(dev.id), queue.slice(-20));
+  return true;
+}
+
+/** Makinenin kendi kuyrugunu verir ve bosaltir. */
+export async function takeQueue(store, dev) {
+  const queue = (await store.get(qkey(dev.id))) || [];
+  if (!queue.length) return [];
+  await store.set(qkey(dev.id), []);
+  const now = Date.now();
+  return queue.filter((c) => now - c.at < PC_STALE_MS).map(({ id, action }) => ({ id, action }));
+}
+
+export async function deviceHello(store, dev, info) {
+  await saveDevice(store, { ...dev, bridge: info, seenAt: Date.now() });
+}
+
+const publicDevice = (d, active = null) => ({ id: d.id, name: d.name, createdAt: d.createdAt, seenAt: d.seenAt || null, online: isOnline(d), bridge: d.bridge || null, active: active ? d.id === active : undefined });
+
+export async function pcStatus(store) {
+  const [list, log, act] = await Promise.all([devices(store), store.get('pclog'), activeDevice(store)]);
+  return {
+    paired: !!list.length,
+    createdAt: act?.createdAt || null,
+    seenAt: act?.seenAt || null,
+    active: act?.id || null,
+    devices: list.map((d) => publicDevice(d, act?.id)),
+    log: (log || []).slice(-10),
+  };
+}

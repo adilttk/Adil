@@ -5,8 +5,10 @@
 //   node nerv-pc.mjs eslestir <nerv adresi> <cihaz anahtari>   ilk kurulum
 //   node nerv-pc.mjs                                           calistir
 //   node nerv-pc.mjs --kuru                                    hicbir sey yapmadan ne yapacagini yazar
+//   node nerv-pc.mjs kopru <klasor>                            Claude koprusunun okuyacagi tek klasor
 //   node nerv-pc.mjs durdur                                    calisan yardimciyi durdurur
 //
+// Claude koprusu (kopru.mjs): Nerv'den gelen soruyu bu bilgisayardaki Claude Code'a salt okunur sorar.
 // Bu surumde YAPILMAYANLAR: dosya silme/tasima, istege bagli komut calistirma,
 // klavyeden yazi yazma, odeme ve sifre isleri.
 import { spawn } from 'node:child_process';
@@ -14,6 +16,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { createBridge } from './kopru.mjs';
 
 export const HOME_DIR = process.env.NERV_PC_DIR || path.join(process.env.LOCALAPPDATA || os.homedir(), 'NervPC');
 const CONFIG = path.join(HOME_DIR, 'config.json');
@@ -204,6 +207,18 @@ async function main(argv) {
     log({ olay: 'eslesti', server });
     return;
   }
+  if (cmd === 'kopru') {
+    // Claude koprusunun calisacagi TEK klasor (yalnizca bu klasor okunabilir)
+    const cfg = readConfig();
+    if (!cfg) throw new Error('Önce eşleştir.');
+    const dir = path.resolve(String(a1 || '').trim() || path.join(os.homedir(), 'Nerv Kopru'));
+    if (dir === path.parse(dir).root || dir === path.resolve(os.homedir())) throw new Error('Diskin kökü ya da kullanıcı klasörünün tamamı seçilemez; ayrı bir klasör seç.');
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(CONFIG, JSON.stringify({ ...cfg, bridgeDir: dir }, null, 2));
+    log({ olay: 'kopru-klasoru', dir });
+    console.log(`Claude köprüsü klasörü: ${dir}`);
+    return;
+  }
   if (cmd === 'durdur') {
     fs.writeFileSync(STOP, 'durdur');
     console.log('Durdurma isteği bırakıldı; yardımcı birkaç saniye içinde kapanır.');
@@ -215,6 +230,9 @@ async function main(argv) {
   try { fs.unlinkSync(STOP); } catch { /* yoksa sorun yok */ }
   process.title = 'Nerv PC Yardimcisi';
   log({ olay: 'basladi', server: cfg.server, kuru: dry });
+  const bridge = createBridge({ cfg, log });
+  // Kopru bilgisi Nerv'e bildirilir (klasor ayarli mi); soru icerigi degil
+  await call(cfg, '/api/pc/hello', { bridge: { dir: cfg.bridgeDir ? path.basename(cfg.bridgeDir) : null, ready: !!(cfg.bridgeDir && fs.existsSync(cfg.bridgeDir)) } }).catch(() => {});
   let wait = POLL_MS;
   for (;;) {
     if (fs.existsSync(STOP)) {
@@ -226,6 +244,16 @@ async function main(argv) {
       const { commands = [] } = await call(cfg, '/api/pc/poll');
       wait = POLL_MS;
       for (const c of commands) {
+        if (c.action?.do === 'claude_sor') {
+          if (dry) { log({ olay: 'kopru', id: c.id, kuru: true }); continue; }
+          // Beklenmez: calisirken iptal komutu da gelebilsin
+          bridge.run({ ...c.action, id: c.action.job || c.id }, (part) => call(cfg, '/api/pc/bridge', part));
+          continue;
+        }
+        if (c.action?.do === 'claude_dur') {
+          log({ olay: 'kopru-durdur', id: c.action.job, oldu: bridge.cancel(c.action.job) });
+          continue;
+        }
         let ok = true;
         let message = '';
         try {

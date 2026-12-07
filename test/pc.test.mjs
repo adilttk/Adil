@@ -60,7 +60,7 @@ test('eslestirme, komut kuyrugu ve sonuc gunlugu', async () => {
   assert.equal((await call('/api/pc/pair', { method: 'POST', pass: 'yanlis' })).status, 401);
   const { key } = await (await call('/api/pc/pair', { method: 'POST' })).json();
   assert.ok(key.length >= 30);
-  assert.ok(!JSON.stringify(data.get('pc')).includes(key), 'anahtarin kendisi saklanmaz');
+  assert.ok(!JSON.stringify(data.get('pcs')).includes(key), 'anahtarin kendisi saklanmaz');
   assert.deepEqual(await (await call('/api/pc/poll', { device: key })).json(), { commands: [] });
   assert.ok((await (await call('/api/pc')).json()).seenAt);
 
@@ -87,7 +87,7 @@ test('eslestirme, komut kuyrugu ve sonuc gunlugu', async () => {
   assert.equal(st.log.at(-1).message, 'program: not defteri');
 
   // eski komut calistirilmaz
-  data.set('pcqueue', [{ id: 'eski', at: Date.now() - 120_000, action: { type: 'pc', do: 'lock' } }]);
+  data.set(`pcqueue:${data.get('pcs')[0].id}`, [{ id: 'eski', at: Date.now() - 120_000, action: { type: 'pc', do: 'lock' } }]);
   assert.deepEqual((await (await call('/api/pc/poll', { device: key })).json()).commands, []);
 
   // baglanti kaldirilinca anahtar gecersiz

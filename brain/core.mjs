@@ -7,6 +7,8 @@ import Anthropic from '@anthropic-ai/sdk';
 import { DriveError, driveStatus, saveDrive, authUrl, finishAuth, disconnectDrive, syncDrive, changesSpeech, readSpeech } from './drive.mjs';
 import { TtsError, ttsStatus, saveTts, synthesize } from './tts.mjs';
 import { TyError, TY_ASK_RE, tyStatus, saveTy, removeTy, tyTest, tySnapshot, snapshotText, takeAnnouncements, searchCategories, searchBrands, categoryAttributes, cargoProviders, listDrafts, getDraft, newDraft, updateDraft, deleteDraft, draftFromText, draftSpeech, missingFields, validateDraft, prepareSend, submitDraft, readLog, checkBatches, saveImage, loadImage } from './trendyol.mjs';
+import { devices, deviceFromRequest, pairDevice, removeDevice, setActive, queuePc, takeQueue, deviceHello, pcStatus } from './devices.mjs';
+import { BridgeError, bridgeSettings, saveBridgeSettings, bridgeStatus, startBridge, bridgePart, bridgeRead, cancelBridge, newTopic, helloInfo, bridgeIntent } from './bridge.mjs';
 import { KbError, getPending, setPending, kbContext, kbStatus, kbSettings, saveKbSettings, addItem, updateItem, addDoc, updateDoc, removeEntry, clearKb, exportKb, loadKb, docText } from './knowledge.mjs';
 
 const GROQ_BASE = () => globalThis.process?.env?.NERV_GROQ_BASE || 'https://api.groq.com/openai/v1';
@@ -470,34 +472,7 @@ async function replyWithClaude(store, config, system, messages, { search = false
 // Yardimci (desktop/nerv-pc.mjs) disari dogru baglanir, ayri bir cihaz anahtariyla kimligini kanitlar.
 // Nerv sifresi bilgisayarda tutulmaz; anahtarin yalnizca ozeti saklanir.
 
-const PC_STALE_MS = 60_000; // bu kadar eski komut artik calistirilmaz
-const PC_SEEN_MS = 30_000; // "son gorulme" en fazla bu siklikla yazilir
-const sha256 = (s) => createHash('sha256').update(String(s)).digest('hex');
-
-async function pcDevice(store, req) {
-  const key = req.headers.get('x-nerv-device') || '';
-  const pc = await store.get('pc');
-  if (!pc?.hash || key.length < 20) return null;
-  const a = Buffer.from(sha256(key), 'hex');
-  const b = Buffer.from(pc.hash, 'hex');
-  return a.length === b.length && timingSafeEqual(a, b) ? pc : null;
-}
-
-/** Komutlari yardimcinin kuyruguna koyar. Yardimci eslesmemisse false. */
-async function queuePc(store, actions) {
-  const pc = await store.get('pc');
-  if (!pc?.hash) return false;
-  const now = Date.now();
-  const queue = ((await store.get('pcqueue')) || []).filter((c) => now - c.at < PC_STALE_MS);
-  for (const action of actions) queue.push({ id: randomBytes(6).toString('hex'), at: now, action });
-  await store.set('pcqueue', queue.slice(-20));
-  return true;
-}
-
-async function pcStatus(store) {
-  const [pc, log] = await Promise.all([store.get('pc'), store.get('pclog')]);
-  return { paired: !!pc?.hash, createdAt: pc?.createdAt || null, seenAt: pc?.seenAt || null, log: (log || []).slice(-10) };
-}
+// Makine listesi, kuyruk ve anahtarlar: devices.mjs
 
 // ---- Arastirma gorevleri ve projeler --------------------------------------
 // "Nerv, ... arastir" denince sohbetten ayri bir is acilir; arka planda daha guclu modelle
@@ -771,12 +746,23 @@ const SILENT_RE = /\[\[\s*SESS[İI]Z\s*\]\]/iu;
 
 async function converse(store, config, text, memory, screens = 1, { followUp = false, onSentence = null, onTier = null } = {}) {
   const { history, journal } = memory;
+  // Kopru bagli degilken "ben cevaplayayim mi?" sorusuna evet: bekleyen soru normal beyinle cevaplanir
+  let skipBridge = false;
+  const pend = await getPending(store);
+  if (pend?.op === 'bridgefb' && String(text).trim().split(/\s+/).length <= 7 && YES_ADD_RE.test(text)) {
+    await setPending(store, null);
+    text = pend.text;
+    skipBridge = true;
+  }
   // "Hatirlayayim mi / sileyim mi" sorusuna gelen evet/hayir modelsiz, kesin olarak islenir
-  const answered = await answerPending(store, text);
+  const answered = skipBridge ? null : await answerPending(store, text);
   if (answered) {
     await saveTurn(store, history, text, answered);
     return { reply: answered, rest: answered, actions: [], notice: null, timing: { model: 0, tier: 'hafiza' } };
   }
+  // Claude koprusu komutlari (ve kopru modu acikken her soru) bilgisayardaki Claude'a gider
+  const bridged = skipBridge ? null : await bridgeTurn(store, text, history);
+  if (bridged) return bridged;
   // Istem iki parca: degismeyen onek (kurallar + Adil hakkinda bilgiler) onbellege girer,
   // saat, ekran, gunluk gibi her istekte degisen kisim onun arkasina gelir.
   const prevUser = [...history].reverse().find((m) => m.role === 'user')?.content || '';
@@ -792,6 +778,8 @@ async function converse(store, config, text, memory, screens = 1, { followUp = f
   system += projectsContext(await loadProjects(store));
   const driveIndex = (await store.get('drive:index')) || [];
   if (driveIndex.length) system += `\n\nDrive'daki proje raporları: ${[...new Set(driveIndex.map((f) => f.project))].slice(0, 20).join(', ')}.`;
+  const bridgeLast = await store.get('bridge:last');
+  if (bridgeLast && Date.now() - bridgeLast.at < 3_600_000) system += `\n\nBilgisayardaki Claude'un (köprü) son cevabı. Soru: ${bridgeLast.q}\nCevap: ${bridgeLast.a}`;
   if (recent.length) system += `\n\nSon duyduklarım:\n${recent.map((j) => `[${j.t}] ${j.text}`).join('\n')}`;
   if (followUp) system += '\n\nBu son cümlede "Nerv" denmedi; yalnızca az önceki konuşmanın devamı olabileceği için sana iletildi. Cümle sana yöneltilmiş açık bir soru ya da istek değilse (yarım, anlamsız, senin kendi cevabının yankısı ya da başkasıyla konuşma gibi görünüyorsa) yalnızca [[SESSIZ]] yaz, başka hiçbir şey yazma. Anlamadığını söyleme, soru sorma.';
   const messages = [...history.map((m) => ({ role: m.role, content: m.content })), { role: 'user', content: text }];
@@ -860,6 +848,62 @@ async function converse(store, config, text, memory, screens = 1, { followUp = f
   const note = all.filter((a) => ['open', 'close', 'pc'].includes(a.type)).map((a) => (a.type === 'open' ? `[[AC adres=${a.url} ekran=${a.screen} yer=${a.place}]]` : a.type === 'close' ? `[[KAPAT ekran=${a.screen === 'all' ? 'hepsi' : a.screen}]]` : `(bilgisayara gönderildi: ${a.do} ${a.name || a.path || a.url || a.dir || a.key || a.place || ''})`)).join(' ');
   await saveTurn(store, history, text, note ? `${reply} ${note}` : reply);
   return { reply, rest, actions, notice, timing };
+}
+
+/** Kopru sorusunu yardimciya iletir. Yeni oturumda (istenirse) hafiza ozeti de eklenir. */
+async function askBridge(store, text, { fresh = false } = {}) {
+  const set = await bridgeSettings(store);
+  const memory = set.memory ? (await kbContext(store, text)).core : '';
+  return startBridge(store, (a) => queuePc(store, a), { prompt: text, fresh, memory });
+}
+
+/** Cumle kopru komutuysa isler ve Nerv'in kisa cevabini dondurur; degilse null. */
+async function bridgeTurn(store, text, history) {
+  const set = await bridgeSettings(store);
+  const job = await store.get('bridge:job');
+  const running = !!job && (job.status === 'running' || job.status === 'queued');
+  const it = bridgeIntent(text, { mode: set.mode, running });
+  if (!it) return null;
+  let say;
+  const actions = [];
+  const queue = (a) => queuePc(store, a);
+  if (it.op === 'mode') {
+    await saveBridgeSettings(store, { mode: it.on });
+    say = it.on ? "Köprü modu açık: sorularını bilgisayardaki Claude'a iletiyorum." : 'Köprü modu kapandı, artık ben cevaplıyorum.';
+    actions.push({ type: 'bridge', status: true });
+  } else if (it.op === 'stop') {
+    await cancelBridge(store, queue);
+    say = 'Durdurdum.';
+    actions.push({ type: 'bridge', stop: true });
+  } else {
+    let prompt = it.prompt;
+    if (it.op === 'forward') {
+      const prevUser = [...history].reverse().find((m) => m.role === 'user')?.content || '';
+      const prevReply = [...history].reverse().find((m) => m.role === 'assistant')?.content || '';
+      prompt = prevUser || it.prompt
+        ? [prevUser && `Adil'in Nerv'e sorduğu: ${prevUser}`, prevReply && `Nerv'in cevabı: ${prevReply}`, it.prompt && `Adil'in eki: ${it.prompt}`, 'Bunu sen ele al.'].filter(Boolean).join('\n')
+        : '';
+    }
+    if (it.op === 'new' && !prompt) {
+      await newTopic(store);
+      say = 'Claude ile yeni konu açtım. Ne sormak istersin?';
+      actions.push({ type: 'bridge', status: true });
+    } else if (!prompt) {
+      say = "Claude'a ne sorayım?";
+    } else {
+      try {
+        const j = await askBridge(store, prompt, { fresh: !!it.fresh || it.op === 'new' });
+        say = "Claude'a soruyorum.";
+        actions.push({ type: 'bridge', id: j.id });
+      } catch (e) {
+        if (!(e instanceof BridgeError)) throw e;
+        await setPending(store, { op: 'bridgefb', text: prompt });
+        say = `${e.message} İstersen ben cevaplayayım; evet de.`;
+      }
+    }
+  }
+  await saveTurn(store, history, text, say);
+  return { reply: say, rest: say, actions, notice: null, timing: { model: 0, tier: 'kopru' } };
 }
 
 async function saveTurn(store, history, text, reply) {
@@ -1126,24 +1170,19 @@ export async function handle(req, store) {
     if (!config) return json({ error: 'Kurulum yapılmamış.' }, 409);
 
     // Bilgisayar yardimcisinin kendi uc noktalari: sifre degil cihaz anahtari ister
-    if (path === '/api/pc/poll' || path === '/api/pc/result') {
-      const pc = await pcDevice(store, req);
-      if (!pc) return json({ error: 'Cihaz anahtarı geçersiz.' }, 401);
-      const now = Date.now();
-      if (!pc.seenAt || now - pc.seenAt > PC_SEEN_MS) await store.set('pc', { ...pc, seenAt: now });
-      if (path === '/api/pc/poll' && req.method === 'GET') {
-        const queue = (await store.get('pcqueue')) || [];
-        if (!queue.length) return json({ commands: [] });
-        await store.set('pcqueue', []);
-        return json({ commands: queue.filter((c) => now - c.at < PC_STALE_MS).map(({ id, action }) => ({ id, action })) });
-      }
-      if (path === '/api/pc/result' && req.method === 'POST') {
-        const body = await req.json().catch(() => ({}));
-        const entry = { t: stamp(), id: String(body.id || '').slice(0, 20), do: String(body.do || '').slice(0, 20), ok: !!body.ok, message: String(body.message || '').slice(0, 200) };
+    if (['/api/pc/poll', '/api/pc/result', '/api/pc/hello', '/api/pc/bridge'].includes(path)) {
+      const dev = await deviceFromRequest(store, req);
+      if (!dev) return json({ error: 'Cihaz anahtarı geçersiz.' }, 401);
+      if (path === '/api/pc/poll' && req.method === 'GET') return json({ commands: await takeQueue(store, dev) });
+      if (req.method !== 'POST') return json({ error: 'Bulunamadı.' }, 404);
+      const body = await req.json().catch(() => ({}));
+      if (path === '/api/pc/result') {
+        const entry = { t: stamp(), pc: dev.name, id: String(body.id || '').slice(0, 20), do: String(body.do || '').slice(0, 20), ok: !!body.ok, message: String(body.message || '').slice(0, 200) };
         await store.set('pclog', [...((await store.get('pclog')) || []), entry].slice(-50));
         return json({ ok: true });
       }
-      return json({ error: 'Bulunamadı.' }, 404);
+      if (path === '/api/pc/hello') { await deviceHello(store, dev, helloInfo(body)); return json({ ok: true }); }
+      return json(await bridgePart(store, body, dev.id));
     }
 
     // Google'in yonlendirmesi sifre tasimaz; tek kullanimlik "state" ile dogrulanir
@@ -1367,15 +1406,39 @@ export async function handle(req, store) {
     // Bilgisayar yardimcisi yonetimi (Ayarlar ekranindan, sifreyle)
     if (path === '/api/pc' && req.method === 'GET') return json(await pcStatus(store));
     if (path === '/api/pc/pair' && req.method === 'POST') {
-      const key = randomBytes(24).toString('base64url');
-      await store.set('pc', { hash: sha256(key), createdAt: Date.now(), seenAt: null });
-      await store.set('pcqueue', []);
-      return json({ key }); // anahtar yalnizca bir kez gosterilir
+      const body = await req.json().catch(() => ({}));
+      try {
+        return json(await pairDevice(store, body.name)); // anahtar yalnizca bir kez gosterilir
+      } catch (e) { return json({ error: e.message }, 409); }
+    }
+    if (path === '/api/pc/active' && req.method === 'POST') {
+      const body = await req.json().catch(() => ({}));
+      try { await setActive(store, String(body.id || '')); } catch (e) { return json({ error: e.message }, 404); }
+      return json(await pcStatus(store));
     }
     if (path === '/api/pc' && req.method === 'DELETE') {
-      await store.set('pc', null);
-      await store.set('pcqueue', []);
+      await removeDevice(store, url.searchParams.get('id') || null);
       return json({ ok: true });
+    }
+
+    // Claude koprusu (bilgisayardaki Claude Code, Adil'in aboneligiyle)
+    if (path === '/api/bridge' || path.startsWith('/api/bridge/')) {
+      const body = req.method === 'POST' ? await req.json().catch(() => ({})) : {};
+      try {
+        if (path === '/api/bridge' && req.method === 'GET') return json(await bridgeStatus(store));
+        if (path === '/api/bridge/read' && req.method === 'GET') return json(await bridgeRead(store, url.searchParams.get('id') || '', Number(url.searchParams.get('from')) || 0));
+        if (path === '/api/bridge/ask' && req.method === 'POST') {
+          const job = await askBridge(store, String(body.text || ''), { fresh: !!body.fresh });
+          return json({ job: { id: job.id, q: job.q, status: job.status } });
+        }
+        if (path === '/api/bridge/cancel' && req.method === 'POST') return json({ ok: await cancelBridge(store, (a) => queuePc(store, a)) });
+        if (path === '/api/bridge/new' && req.method === 'POST') { await newTopic(store); return json(await bridgeStatus(store)); }
+        if (path === '/api/bridge/settings' && req.method === 'POST') { await saveBridgeSettings(store, body); return json(await bridgeStatus(store)); }
+      } catch (e) {
+        if (e instanceof BridgeError) return json({ error: e.message }, 409);
+        throw e;
+      }
+      return json({ error: 'Bulunamadı.' }, 404);
     }
 
     if (path === '/api/memory' && req.method === 'DELETE') {
