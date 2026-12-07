@@ -108,6 +108,36 @@ Sunucu için notlar:
 - **Günlüğü okumak:** `Get-Content -Encoding UTF8 "$env:LOCALAPPDATA\NervPC\nerv-pc.log" -Tail 50`. Yeni günlük dosyaları BOM'lu UTF-8 başlar; eski dosyada Türkçe harfler bozuk görünürse bu komutu kullan. Günlükte sorunun yalnızca ilk 80 karakteri tutulur.
 - **Girdi temizliği:** Kurulumda yazdığın klasör, anahtar ve makine adındaki baştaki/sondaki boşluk, tırnak, virgül ve noktalı virgül atılır (`C:\Isler,` → `C:\Isler`). Klasör yoksa oluşturmayı sorar, yol geçersizse yeniden sorar. Daha önce bozuk kaydedilmiş yol, yardımcı açılırken düzeltilir.
 
+## Nerv-Beyin (projelere görev iletme)
+
+Nerv-Beyin, Adil'in Claude projelerinin ortak Google Drive klasörüdür (biçimi klasördeki `BENI-OKU.md`). Nerv bulutta bu
+klasörü yalnızca okur (DRIVE-KURULUM.md). "Nerv, şunu X projesine ilet: …" dendiğinde görev dosyasını **yardımcı**,
+bilgisayardaki Google Drive klasörüne yazar; Drive onu buluta eşitler.
+
+Kurulum (görev dosyalarının yazılacağı makinede, ör. bulut Windows sunucu):
+1. **Google Drive for desktop** kur (https://www.google.com/drive/download/) ve Adil'in Google hesabıyla giriş yap.
+   Giriş ve hesap bilgisi Adil'de kalır; Nerv'e ya da sohbete yazılmaz.
+2. Drive'da `Nerv-Beyin` klasörünün bilgisayarda göründüğünü kontrol et: genelde `G:\Drive'ım\Nerv-Beyin`
+   (İngilizce Windows'ta `G:\My Drive\Nerv-Beyin`). İçinde `gorevler` klasörü olmalı.
+3. Yardımcıyı güncelle (Ayarlar › **Yardımcıyı güncelle**, sürüm 1.1.0) ya da yeniden başlat. Yardımcı klasörü kendisi bulur:
+   önce ayardaki yol, sonra `NERV_BEYIN` ortam değişkeni, sonra G…P, D, E, F sürücülerinde `Drive'ım\Nerv-Beyin` / `My Drive\Nerv-Beyin`.
+   Başka bir yerdeyse: `node "%LOCALAPPDATA%\NervPC\nerv-pc.mjs" beyin "D:\Drive\Nerv-Beyin"` ve yardımcıyı yeniden başlat.
+4. Günlükte açılış satırında `"beyin":"G:\\Drive'ım\\Nerv-Beyin"` görünmeli. Görünmüyorsa (null) klasör bulunamamıştır.
+
+Yardımcının yazma yetkisi bilerek dardır:
+- Yalnızca `Nerv-Beyin\gorevler\` altına, yalnızca **yeni** dosya (`YYYY-AA-GG-SSDD-<proje>-<başlık>.md`). Aynı adla dosya varsa yazmaz.
+- Üzerine yazma, silme, başka klasör yok. Dosya adı yalnızca küçük harf, rakam ve tire içerebilir; yol kaçışı (`..`, `\`)
+  ve klasör dışına giden bağlantılar reddedilir.
+- Bağlı bir makinede Drive klasörü yoksa görev Nerv sunucusunda bekler; Nerv bunu söyler ve Drive klasörüne ulaşan
+  yardımcı bağlanınca yazar. Durum Projeler panelinde görünür.
+
+Köprü Claude'u (sunucudaki Claude Code) bu klasörü de okuyabilir: yardımcı klasörü bulduysa her soruda `--add-dir` ile verir.
+İş modunda izin kapısı Nerv-Beyin'de okumaya izin verir, yalnızca `gorevler\` altına yeni görev dosyası oluşturmaya izin verir;
+raporları değiştirme ya da düzenleme **yasak** kademesindedir.
+
+Denenmeyenler: gerçek Google Drive masaüstü klasörüne görev yazılması bu makinede denenmedi (Adil'in Drive'ına deneme dosyası
+bırakılmasın diye). Yazma, geçici klasörde ve sahte Drive ile test edildi; klasör bulma bu makinede gerçek klasörü buldu.
+
 ## Güncelleme (yardımcı 1.0 ve sonrası)
 
 Yardımcı kendiliğinden güncellenmez. İki yol var; ikisinde de dosyalar **yalnızca Nerv'in kendi sitesinden**

@@ -1,8 +1,9 @@
 # Nerv + Google Drive kurulumu (salt okunur)
 
-Bu kurulumla Nerv, Google Drive'ındaki **"Nerv Raporlar"** klasörünü yalnızca **okur**.
+Bu kurulumla Nerv, Google Drive'ındaki **"Nerv-Beyin"** klasörünü yalnızca **okur** (1.1'den önce varsayılan ad "Nerv Raporlar" idi; Ayarlar'da bu eski ad kayıtlıysa Nerv kendiliğinden "Nerv-Beyin"e geçer, başka bir ad yazdıysan o kalır).
 Nerv bu klasörde bir rapor değişince eskisiyle karşılaştırır, neyin değiştiğini birkaç cümleyle özetler ve sorunca sesli söyler.
-Nerv Drive'a hiçbir şey yazmaz, silmez, paylaşmaz. Google'a da yalnızca okuma izni (`drive.readonly`) istenir.
+Bulut tarafı Drive'a hiçbir şey yazmaz, silmez, paylaşmaz. Google'a da yalnızca okuma izni (`drive.readonly`) istenir.
+Görev dosyalarını bilgisayar yardımcısı, bilgisayardaki Google Drive klasörüne yazar (KOPRU-KURULUM.md › Nerv-Beyin).
 
 Kurulum yaklaşık 15 dakika sürer. Bir kez yapılır.
 
@@ -11,15 +12,27 @@ Kurulum yaklaşık 15 dakika sürer. Bir kez yapılır.
 
 ---
 
-## 0. Drive'da klasörü hazırla
+## 0. Drive'daki klasör: Nerv-Beyin
 
-1. drive.google.com adresini aç.
-2. Sol üstte **+ Yeni** → **Yeni klasör** de, adını tam olarak **Nerv Raporlar** yaz.
-3. Raporları şöyle koyabilirsin (ikisi de olur):
-   - Her proje için bir alt klasör: `Nerv Raporlar/Mağaza/Haftalık rapor`. Bu durumda **alt klasörün adı proje adıdır**.
-   - Ya da dosyaları doğrudan `Nerv Raporlar` içine koy. Bu durumda **dosya adı proje adıdır**.
-4. Okunan dosya türleri: Google Dokümanlar, Google E-Tablolar, Google Slaytlar, `.md`, `.txt`, `.csv`, `.json`.
-   PDF ve Word dosyaları şimdilik okunmaz (panelde "okunamayan tür" diye görünür).
+Klasörün biçimini içindeki `BENI-OKU.md` anlatır. Nerv şunları okur:
+
+- `projeler/<proje-adi>/durum.md`: her Claude projesinin kendi durum raporu. Nerv her konuşmada bunların kısa özetini
+  (proje adı, güncelleme tarihi, özet, "Adil'den beklenen") bilir; ayrıntıyı soruya göre okur. Projeler panelinde görünür.
+- `projeler/<proje-adi>/` içindeki diğer dosyalar: o projenin raporu.
+- `gorevler/*.md`: Nerv üzerinden projelere iletilen görevler. Bir görevin `Durum:` satırı "tamamlandı" olunca Nerv bir kez haber verir.
+- Kökteki `BENI-OKU.md` rapor sayılmaz. Kökteki başka alt klasörler eski düzende okunur (alt klasör adı = proje adı).
+
+Okunan dosya türleri: Google Dokümanlar, Google E-Tablolar, Google Slaytlar, `.md`, `.txt`, `.csv`, `.json`.
+PDF ve Word dosyaları şimdilik okunmaz (panelde "okunamayan tür" diye görünür).
+
+Sesli komutlar:
+- "Nerv, projelerde ne var?" → tüm projelerin kısa durumu.
+- "Nerv, projelerde ne değişti?" → son sorduğundan beri değişen raporlar.
+- "Nerv, Vestoy projesinde benden ne bekleniyor?" → o projenin "Adil'den beklenen" bölümü (proje söylemezsen hepsi).
+- "Nerv, Vestoy projesinin raporunu oku" → durum raporu.
+- "Nerv, şunu Vestoy projesine ilet: …" → `gorevler/` altına görev dosyası. Proje adı belirsizse Nerv sorar.
+
+Nerv, sayfa dinlerken Drive'ı 10 dakikada bir yeniden tarar (değişiklikleri ve biten görevleri yakalamak için).
 
 ## 1. Google Cloud projesi aç
 
@@ -94,7 +107,7 @@ Yenileme anahtarı ayrıca şu durumlarda geçersiz olur: Google hesabından Ner
 2. **Google Drive raporları (salt okunur)** bölümüne gel:
    1. **İstemci kimliği (Client ID)**: 4. adımdaki `....apps.googleusercontent.com` ile biten değer.
    2. **Gizli anahtar (Client secret)**: 4. adımdaki gizli anahtar.
-   3. **Klasör adı**: `Nerv Raporlar` (başka bir ad verdiysen onu yaz).
+   3. **Klasör adı**: `Nerv-Beyin` (başka bir ad verdiysen onu yaz).
    4. **Kaydet**. Kutular boşalır; bilgiler artık yalnızca Nerv sunucusunda durur, sayfada bir daha gösterilmez.
 3. **Google ile bağlan** düğmesine bas. Yeni sekmede Google açılır:
    1. Hesabını seç.
@@ -121,7 +134,7 @@ Maliyet: Her **değişen** rapor için bir kısa Claude özeti yapılır (bir ku
 |---|---|
 | Google bağlantısının süresi dolmuş | 5. adımı yap (In production), sonra Ayarlar → Google ile yeniden bağlan. |
 | Google Drive API etkin değil | 2. adımı yap. |
-| "Nerv Raporlar" adında klasör bulamadım | Klasör adını kontrol et; Ayarlar'daki klasör adıyla birebir aynı olmalı. |
+| "Nerv-Beyin" adında klasör bulamadım | Klasör adını kontrol et; Ayarlar'daki klasör adıyla birebir aynı olmalı. |
 | Google istemci kimliği ya da gizli anahtar yanlış | Ayarlar'a ikisini yeniden yaz ve kaydet. Gizli anahtar kaybolduysa 4. adımdaki "Add secret". |
 | Google'da "redirect_uri_mismatch" hatası | 4. adımdaki yönlendirme adresini birebir (sonunda `/` olmadan) kontrol et. |
 | Google'da "Access blocked / erişim engellendi" | Testing'deysen 3.4'teki test kullanıcısına kendi adresini ekle ya da 5. adımı yap. |
@@ -137,7 +150,7 @@ Bağlantıyı tamamen kaldırmak için: Ayarlar → **Drive bağlantısını kal
 Google Cloud kurulumunu yapmak istemezsen, bilgisayar yardımcısı (desktop/nerv-pc.mjs) aynı işi yerel klasörden yapabilir.
 **Bu yol Adil seçmeden uygulanmayacak.** Tasarım:
 
-- **Önkoşul:** Bilgisayarda "Google Drive for desktop" kurulu ve `Nerv Raporlar` klasörü eşitleniyor (ör. `G:\Drive'ım\Nerv Raporlar`).
+- **Önkoşul:** Bilgisayarda "Google Drive for desktop" kurulu ve `Nerv-Beyin` klasörü eşitleniyor (ör. `G:\Drive'ım\Nerv-Beyin`).
 - **Sınır:** Google Dokümanlar/E-Tablolar yerel diskte içerik değil, yalnızca `.gdoc`/`.gsheet` kısayolu olarak durur; **bu yolla yalnızca `.md`, `.txt`, `.csv`, `.json` dosyaları okunabilir.** Raporlar Markdown/metin olarak yazılıyorsa sorun yok.
 - **Kurulum:** `kur.bat` bir kez klasör yolunu sorar; yol yardımcının ayar dosyasına yazılır. Sunucu bu yolu değiştiremez.
 - **Okuma:** Yardımcı 5 dakikada bir yalnızca bu klasörü ve bir alt seviyesini tarar; dosya boyutu ve değişiklik zamanı değişenleri okur (en fazla 2 MB). Her yol `realpath` ile çözülür ve klasörün dışına çıkıyorsa (kısayol, `..`) okunmaz. Yazma, silme, çalıştırma yoktur; dosyalar yalnızca okunur.

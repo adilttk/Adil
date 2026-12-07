@@ -1,7 +1,11 @@
 // Google Drive'dan proje raporlarini SALT OKUNUR izler.
+// Varsayilan klasor "Nerv-Beyin": projeler/<proje>/durum.md (proje durumu), gorevler/*.md (iletilen gorevler).
+// Eski duz yapi da okunur: klasordeki dosyalar ve bir alt klasor (alt klasor adi = proje adi).
 // Adil'in kendi Google Cloud OAuth istemcisi kullanilir (kapsam: drive.readonly).
 // Istemci kimligi, gizli anahtar ve yenileme anahtari yalnizca sunucuda (Durable Object) durur,
 // sayfaya hicbir zaman geri gonderilmez. Nerv Drive'a hicbir sey yazmaz, silmez, paylasmaz.
+
+import { parseDurum, parseGorev, trackTasks, projectsOverview, expectedSpeech } from './beyin.mjs';
 
 const AUTH_URL = 'https://accounts.google.com/o/oauth2/v2/auth';
 const TOKEN_URL = 'https://oauth2.googleapis.com/token';
@@ -10,7 +14,7 @@ const API = 'https://www.googleapis.com/drive/v3';
 export const DRIVE_SCOPE = 'https://www.googleapis.com/auth/drive.readonly';
 
 export const DRIVE = {
-  folderName: 'Nerv Raporlar',
+  folderName: 'Nerv-Beyin',
   maxFiles: 60, // klasorde izlenen en fazla dosya
   maxSummaries: 8, // bir taramada Claude ile ozetlenen en fazla degisen dosya
   maxChars: 60_000, // saklanan metin (Durable Object deger siniri icin)
@@ -20,6 +24,9 @@ export const DRIVE = {
 };
 
 const FOLDER = 'application/vnd.google-apps.folder';
+/** 1.0 ve oncesinin varsayilan klasoru: kayitli ad buysa yeni varsayilana gecilir. */
+export const OLD_FOLDER = 'Nerv Raporlar';
+export const folderOf = (d) => (!d.folderName || d.folderName === OLD_FOLDER ? DRIVE.folderName : d.folderName);
 // Google dosyalari disa aktarilarak, digerleri dogrudan indirilerek metne cevrilir
 const EXPORTS = {
   'application/vnd.google-apps.document': 'text/plain',
@@ -46,7 +53,7 @@ export async function driveStatus(store) {
   return {
     hasClient: !!(d.clientId && d.clientSecret),
     connected: !!d.refreshToken,
-    folderName: d.folderName || DRIVE.folderName,
+    folderName: folderOf(d),
     folderFound: !!d.folderId,
     lastCheck: d.lastCheck || null,
     lastError: d.lastError || null,
@@ -61,7 +68,7 @@ export async function saveDrive(store, body) {
   const clientId = clean(body.clientId, 200) || d.clientId || '';
   const clientSecret = clean(body.clientSecret, 200) || d.clientSecret || '';
   const refreshToken = clean(body.refreshToken, 600) || d.refreshToken || '';
-  const folderName = clean(body.folderName, 100) || d.folderName || DRIVE.folderName;
+  const folderName = clean(body.folderName, 100) || folderOf(d);
   if (clientId && !/\.apps\.googleusercontent\.com$/.test(clientId)) throw new DriveError('İstemci kimliği ".apps.googleusercontent.com" ile bitmeli.');
   const changedClient = clientId !== d.clientId || clientSecret !== d.clientSecret;
   const next = {
@@ -124,7 +131,7 @@ export async function disconnectDrive(store) {
     // Google tarafinda da izni geri al; olmazsa sorun degil
     await doFetch(REVOKE_URL, { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ token: d.refreshToken }) }).catch(() => {});
   }
-  await store.set('drive', { folderName: d.folderName });
+  await store.set('drive', { folderName: folderOf(d) });
   await store.set('drive:index', []);
 }
 
@@ -226,6 +233,13 @@ export function lineDiff(oldText, newText) {
   return { added, removed };
 }
 
+/** Durum ve gorev dosyalarinin alanlari dizinde de tutulur (her konusmada okunur). */
+function parsed(kind, text) {
+  if (kind === 'durum') { const d = parseDurum(text); return { meta: { updated: d.updated.slice(0, 40), ozet: d.ozet.slice(0, 1200), bekleyen: d.bekleyen.slice(0, 800) } }; }
+  if (kind === 'gorev') { const g = parseGorev(text); return { meta: { title: g.title.slice(0, 160), proje: g.proje.slice(0, 60), durum: g.durum.slice(0, 40), sonuc: g.sonuc.slice(0, 1500) } }; }
+  return { meta: null };
+}
+
 const projectOf = (name) => String(name).replace(/\.[a-z0-9]{1,5}$/i, '').trim();
 
 function summaryPrompt(f, diff, isNew) {
@@ -255,22 +269,33 @@ export async function syncDrive(store, summarize, { force = false } = {}) {
   await store.set('drive:lock', Date.now());
   try {
     const token = await accessToken(store, d);
-    const folderName = d.folderName || DRIVE.folderName;
-    let folderId = d.folderId;
+    const folderName = folderOf(d);
+    // Eski varsayilandan yeniye gecildiyse eski klasorun kimligi kullanilmaz
+    let folderId = d.folderName === folderName ? d.folderId : null;
     if (!folderId) {
       folderId = await findFolder(token, folderName);
       if (!folderId) throw new DriveError(`Drive'da "${folderName}" adında klasör bulamadım.`);
     }
-    // Klasordeki dosyalar ve bir alt seviye: alt klasor adi = proje adi
+    // Nerv-Beyin: projeler/<proje>/*, gorevler/*. Diger alt klasorler: alt klasor adi = proje adi.
     const top = await listChildren(token, folderId);
     const files = [];
     for (const f of top) {
-      if (f.mimeType === FOLDER) {
-        for (const c of await listChildren(token, f.id)) if (c.mimeType !== FOLDER) files.push({ ...c, project: f.name });
-      } else {
-        files.push({ ...f, project: projectOf(f.name) });
+      if (f.mimeType === FOLDER && f.name === 'projeler') {
+        for (const pf of await listChildren(token, f.id)) {
+          if (pf.mimeType !== FOLDER) continue;
+          for (const c of await listChildren(token, pf.id)) if (c.mimeType !== FOLDER) files.push({ ...c, project: pf.name, kind: /^durum(\.md|\.txt)?$/i.test(c.name) ? 'durum' : 'rapor' });
+        }
+      } else if (f.mimeType === FOLDER && f.name === 'gorevler') {
+        for (const c of await listChildren(token, f.id)) if (c.mimeType !== FOLDER && /\.(md|txt)$/i.test(c.name)) files.push({ ...c, project: 'görevler', kind: 'gorev' });
+      } else if (f.mimeType === FOLDER) {
+        for (const c of await listChildren(token, f.id)) if (c.mimeType !== FOLDER) files.push({ ...c, project: f.name, kind: 'rapor' });
+      } else if (!/^beni-oku\.md$/i.test(f.name)) {
+        files.push({ ...f, project: projectOf(f.name), kind: 'rapor' });
       }
     }
+    // Durum raporlari ve gorevler once: dosya siniri asilirsa eski raporlar dissa kalir
+    const order = { durum: 0, gorev: 1, rapor: 2 };
+    files.sort((a, b) => order[a.kind] - order[b.kind]);
     const tracked = files.slice(0, DRIVE.maxFiles);
     const changed = [];
     const skipped = [];
@@ -280,7 +305,7 @@ export async function syncDrive(store, summarize, { force = false } = {}) {
       const raw = await readText(token, f).catch((e) => { if (e instanceof DriveError) throw e; return null; });
       if (raw === null) {
         skipped.push(f.name);
-        await store.set(`drive:file:${f.id}`, { id: f.id, name: f.name, project: f.project, mimeType: f.mimeType, modifiedTime: f.modifiedTime, version: f.version, link: f.webViewLink || null, text: '', unsupported: true, summary: `${f.name} okunamayan bir dosya türü (Google Dokümanlar, E-Tablolar ya da düz metin/Markdown olmalı).`, changedAt: Date.now() });
+        await store.set(`drive:file:${f.id}`, { id: f.id, name: f.name, project: f.project, kind: f.kind, mimeType: f.mimeType, modifiedTime: f.modifiedTime, version: f.version, link: f.webViewLink || null, text: '', unsupported: true, summary: `${f.name} okunamayan bir dosya türü (Google Dokümanlar, E-Tablolar ya da düz metin/Markdown olmalı).`, changedAt: Date.now() });
         continue;
       }
       const text = String(raw).replace(/\r\n/g, '\n').slice(0, DRIVE.maxChars);
@@ -288,10 +313,10 @@ export async function syncDrive(store, summarize, { force = false } = {}) {
       const diff = isNew ? { added: [], removed: [] } : lineDiff(prev.text, text);
       if (!isNew && !diff.added.length && !diff.removed.length) {
         // Yalnizca bicim ya da bosluk degismis: ozet ayni kalir
-        await store.set(`drive:file:${f.id}`, { ...prev, name: f.name, modifiedTime: f.modifiedTime, version: f.version });
+        await store.set(`drive:file:${f.id}`, { ...prev, name: f.name, kind: f.kind, ...parsed(f.kind, text), modifiedTime: f.modifiedTime, version: f.version });
         continue;
       }
-      const entry = { id: f.id, name: f.name, project: f.project, mimeType: f.mimeType, modifiedTime: f.modifiedTime, version: f.version, link: f.webViewLink || null, text, diff: { added: diff.added.slice(0, 200), removed: diff.removed.slice(0, 200) }, isNew, changedAt: Date.now() };
+      const entry = { id: f.id, name: f.name, project: f.project, kind: f.kind, ...parsed(f.kind, text), mimeType: f.mimeType, modifiedTime: f.modifiedTime, version: f.version, link: f.webViewLink || null, text, diff: { added: diff.added.slice(0, 200), removed: diff.removed.slice(0, 200) }, isNew, changedAt: Date.now() };
       changed.push({ entry, diff });
     }
     // Ozetler ayni anda istenir ki sesli cevap beklemesin; fazlasi basit ozetle kalir
@@ -302,9 +327,10 @@ export async function syncDrive(store, summarize, { force = false } = {}) {
     }));
     const index = await Promise.all(tracked.map(async (f) => {
       const e = await store.get(`drive:file:${f.id}`);
-      return e && { id: e.id, name: e.name, project: e.project, modifiedTime: e.modifiedTime, changedAt: e.changedAt, summary: e.summary, unsupported: !!e.unsupported };
+      return e && { id: e.id, name: e.name, project: e.project, kind: e.kind || 'rapor', modifiedTime: e.modifiedTime, changedAt: e.changedAt, summary: e.summary, unsupported: !!e.unsupported, ...(e.meta || {}) };
     }));
     await store.set('drive:index', index.filter(Boolean));
+    await trackTasks(store, index.filter(Boolean));
     await store.set('drive', { ...(await store.get('drive')), folderId, lastCheck: Date.now(), lastError: null });
     return { changed: changed.map((c) => c.entry), skipped };
   } catch (e) {
@@ -332,7 +358,7 @@ export async function changesSpeech(store, summarize) {
   }
   const told = (await store.get('drive:told')) || 0;
   const index = (await store.get('drive:index')) || [];
-  const fresh = index.filter((f) => f.changedAt > told && !f.unsupported).sort((a, b) => b.changedAt - a.changedAt);
+  const fresh = index.filter((f) => f.changedAt > told && !f.unsupported && f.kind !== 'gorev').sort((a, b) => b.changedAt - a.changedAt);
   await store.set('drive:told', Date.now());
   if (!fresh.length) return { text: [note, told ? 'Son sorduğundan beri projelerde değişiklik yok.' : 'Projelerde değişiklik yok.'].filter(Boolean).join(' ') };
   const parts = fresh.slice(0, 5).map((f) => `${f.project}: ${f.summary}`);
@@ -354,10 +380,10 @@ export function matchReport(index, query) {
     return words.length && words.every((w) => `${p} ${n}`.includes(w)) ? 1 : 0;
   };
   return index
-    .filter((f) => !f.unsupported)
+    .filter((f) => !f.unsupported && f.kind !== 'gorev')
     .map((f) => ({ f, s: score(f) }))
     .filter((x) => x.s > 0)
-    .sort((a, b) => b.s - a.s || String(b.f.modifiedTime).localeCompare(String(a.f.modifiedTime)))[0]?.f || null;
+    .sort((a, b) => b.s - a.s || (a.f.kind === 'durum' ? 0 : 1) - (b.f.kind === 'durum' ? 0 : 1) || String(b.f.modifiedTime).localeCompare(String(a.f.modifiedTime)))[0]?.f || null;
 }
 
 /** Markdown isaretlerini sesli okumaya uygun hale getirir. */
@@ -383,4 +409,37 @@ export async function readSpeech(store, summarize, project) {
   const body = speakable(f.text);
   const cut = body.length > 1500 ? `${body.slice(0, 1500).replace(/\s\S*$/, '')}. Devamı ekranda.` : body;
   return { text: `${f.project} projesinin son raporu, ${when(new Date(f.modifiedTime).getTime())}. ${cut}`, id: f.id };
+}
+
+// ---- Nerv-Beyin: projeler ----------------------------------------------------
+
+async function syncQuiet(store, summarize) {
+  try { await syncDrive(store, summarize); return ''; } catch (e) {
+    if (!(e instanceof DriveError)) throw e;
+    return `Drive'a bakamadım: ${e.message}`;
+  }
+}
+
+/** "Nerv, projelerde ne var": tum projelerin kisa durumu. */
+export async function projectsSpeech(store, summarize) {
+  const note = await syncQuiet(store, summarize);
+  const index = (await store.get('drive:index')) || [];
+  if (note && !index.length) return { text: note };
+  return { text: [note, projectsOverview(index)].filter(Boolean).join(' ') };
+}
+
+/** "X projesinde benden ne bekleniyor" (proje bos ise tum projeler). */
+export async function expectedFor(store, summarize, project) {
+  const note = await syncQuiet(store, summarize);
+  const index = (await store.get('drive:index')) || [];
+  if (note && !index.length) return { text: note };
+  return { text: [note, expectedSpeech(index, project)].filter(Boolean).join(' ') };
+}
+
+/** Duyuru yoklamasi: Drive bagliysa ve son tarama eskiyse yeniden tarar (degisiklikler izlenir). */
+export async function syncIfStale(store, summarize, maxAgeMs) {
+  const d = (await store.get('drive')) || {};
+  if (!d.refreshToken || (d.lastCheck && Date.now() - d.lastCheck < maxAgeMs)) return false;
+  await syncDrive(store, summarize).catch((e) => { if (!(e instanceof DriveError)) throw e; });
+  return true;
 }

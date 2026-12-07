@@ -848,6 +848,21 @@ setInterval(async () => {
   } catch { /* sonra tekrar denenir */ }
 }, 20000);
 
+// Nerv-Beyin: projeye iletilen gorev tamamlaninca haber ver (sunucu Drive'i 10 dakikada bir yeniden tarar)
+setInterval(async () => {
+  if (state.mode !== 'listen' || state.speaking || !state.password) return;
+  try {
+    const { done = [] } = await api('/api/beyin/announce');
+    if (done.length) panels?.refresh('projeler');
+    for (const t of done) {
+      const text = `${t.proje} projesi görevi tamamladı: ${t.baslik}. ${t.sonuc || ''}`.trim();
+      log('nerv', text);
+      await speak(text);
+    }
+    if (done.length) setOrb('listening', listeningText());
+  } catch { /* sonra tekrar denenir */ }
+}, 60000);
+
 // Trendyol: yeni siparis / soru / urun sonucu (ekranda; Ayarlar'da aciksa sesli)
 setInterval(async () => {
   if (!state.password || $('view-main').hidden) return;

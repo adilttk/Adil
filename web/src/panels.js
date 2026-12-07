@@ -283,9 +283,27 @@ export function initPanels(ctx) {
   }
 
   async function projeler(body) {
-    const { projects = [] } = await ctx.api('/api/projects');
-    if (!projects.length) { body.replaceChildren(el('p', 'note', 'Proje yok. "Nerv, X projesine şunu not et" de.')); return; }
+    const { projects = [], beyin = [], tasks = [] } = await ctx.api('/api/projects');
+    if (!projects.length && !beyin.length && !tasks.length) { body.replaceChildren(el('p', 'note', 'Proje yok. Projeler durumlarını Drive\'daki Nerv-Beyin klasörüne yazınca burada görünür. Not için: "Nerv, X projesine şunu not et".')); return; }
     const ul = el('ul', 'plain');
+    // Nerv-Beyin: projelerin kendi durum raporlari
+    for (const p of beyin) {
+      const li = el('li');
+      li.append(el('b', '', p.project), el('span', 'note', ` · ${String(p.updated || '').replace('T', ' ').slice(0, 16)}`));
+      const b = el('button', 'link mini-btn', 'Oku');
+      b.addEventListener('click', () => ctx.openReport(p.id, 'drive'));
+      li.append(b);
+      if (p.ozet) li.append(el('div', 'note', p.ozet));
+      if (p.bekleyen) li.append(el('div', 'note', `Senden beklenen: ${p.bekleyen}`));
+      ul.append(li);
+    }
+    const STATE = { bekliyor: 'Drive\'a yazılmayı bekliyor', gonderildi: 'yazılıyor', yazildi: '' };
+    for (const t of tasks.slice(0, 5)) {
+      const li = el('li');
+      const state = STATE[t.state] || '';
+      li.append(el('span', 'note', `Görev → ${t.proje}: `), el('span', '', t.baslik), el('span', 'note', ` · ${t.durum || 'yeni'}${state ? `, ${state}` : ''}${t.error ? ` (${t.error})` : ''}`));
+      ul.append(li);
+    }
     for (const p of projects) {
       const li = el('li');
       li.append(el('b', '', p.name), el('span', 'note', ` · ${p.notes} not${p.research ? `, ${p.research} araştırma` : ''}`));

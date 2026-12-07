@@ -1,6 +1,6 @@
 {
   "name": "nerv",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "private": true,
   "type": "module",
   "description": "Nerv: sadece sahibinin sesini dinleyen, cihazdan bagimsiz sesli asistan",

@@ -24,7 +24,7 @@ const api = (...a) => call(...a).then((r) => r.json());
 function fakeGoogle() {
   const g = {
     files: {
-      root: { id: 'root1', name: 'Nerv Raporlar', mimeType: 'application/vnd.google-apps.folder' },
+      root: { id: 'root1', name: 'Eski Raporlar', mimeType: 'application/vnd.google-apps.folder' },
       sub: { id: 'sub1', name: 'Mağaza', mimeType: 'application/vnd.google-apps.folder', parent: 'root1' },
       doc: { id: 'doc1', name: 'Haftalık rapor', mimeType: 'application/vnd.google-apps.document', parent: 'sub1', version: '5', modifiedTime: '2026-12-01T08:00:00Z', text: '# Durum\nSipariş: 120\nKargo: Aras\n' },
       md: { id: 'md1', name: 'Blog.md', mimeType: 'text/markdown', parent: 'root1', version: '2', modifiedTime: '2026-12-02T08:00:00Z', text: 'Yazı sayısı 4' },
@@ -137,7 +137,7 @@ test('tarama, fark, sesli "ne degisti" ve "raporunu oku"', async () => {
   const g = fakeGoogle();
   const prompts = fakeClaude();
   const store = makeStore();
-  store.data.set('drive', { clientId: '1.apps.googleusercontent.com', clientSecret: 'gizli', refreshToken: 'rt-1', folderName: 'Nerv Raporlar' });
+  store.data.set('drive', { clientId: '1.apps.googleusercontent.com', clientSecret: 'gizli', refreshToken: 'rt-1', folderName: 'Eski Raporlar' }); // kendi adini vermis: duz eski yapi okunur
 
   // ilk tarama: hepsi yeni
   let r = await api(store, '/api/drive/check', { method: 'POST' });

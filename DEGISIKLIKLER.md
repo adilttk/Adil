@@ -1,5 +1,15 @@
 # Değişiklikler
 
+## 1.1 — Nerv-Beyin: projeler Nerv'e bağlı
+- Drive okuması **Nerv-Beyin** klasörüne genişledi (varsayılan ad; Ayarlar'dan değiştirilebilir, eski "Nerv Raporlar" kaydı kendiliğinden geçer).
+  `projeler/<ad>/durum.md` proje durumu olarak okunur; her konuşmada kısa "projeler özeti" (ad, güncelleme, özet, Adil'den beklenen) bilinir.
+- Sesli: "projelerde ne var", "projelerde ne değişti", "X projesinde benden ne bekleniyor", "X projesinin raporunu oku".
+- **Görev iletme:** "Nerv, şunu X projesine ilet: …" → `gorevler/` altına BENI-OKU biçiminde görev dosyası. Proje adı belirsizse Nerv sorar.
+  Dosyayı bulut değil, bilgisayar yardımcısı yerel Drive klasörüne yazar; yalnızca yeni dosya, yalnızca `gorevler/`. Yardımcı yoksa görev bekler.
+  Görev "tamamlandı" olunca Nerv bir kez haber verir. Projeler panelinde projeler ve görevler görünür.
+- Köprü Claude'u Nerv-Beyin'i okuyabilir; iş modunda yalnızca `gorevler/` altına yeni dosya yazabilir.
+- Yardımcı 1.1.0 (Ayarlar › Yardımcıyı güncelle).
+
 ## 1.0.1 — algılama düzeltmesi
 - **Güvenli mod (eski algılama):** Ayarlar › Dinleme ve konuşma. Tek dokunuşla 1.0 öncesine döner: konuşma bitişi sabit 900 ms,
   sondaki sessizlik kırpılmaz, yazıya çevirmede model hesaptaki listeden seçilir ve eski uzun "Nerv" ipucu kullanılır. Cihazda kalır.

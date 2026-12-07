@@ -4,7 +4,8 @@
 // ayni uc noktalarla konusur.
 import { createHash, pbkdf2Sync, randomBytes, timingSafeEqual } from 'node:crypto';
 import Anthropic from '@anthropic-ai/sdk';
-import { DriveError, driveStatus, saveDrive, authUrl, finishAuth, disconnectDrive, syncDrive, changesSpeech, readSpeech } from './drive.mjs';
+import { DriveError, driveStatus, saveDrive, authUrl, finishAuth, disconnectDrive, syncDrive, changesSpeech, readSpeech, projectsSpeech, expectedFor, syncIfStale } from './drive.mjs';
+import { BEYIN, projectsBrief, projectStates, loadTasks, createTask, flushTasks, taskResult, takeTaskAnnouncements } from './beyin.mjs';
 import { TtsError, ttsStatus, saveTts, synthesize } from './tts.mjs';
 import { TyError, TY_ASK_RE, tyStatus, saveTy, removeTy, tyTest, tySnapshot, snapshotText, takeAnnouncements, searchCategories, searchBrands, categoryAttributes, cargoProviders, listDrafts, getDraft, newDraft, updateDraft, deleteDraft, draftFromText, draftSpeech, missingFields, validateDraft, prepareSend, submitDraft, readLog, checkBatches, saveImage, loadImage } from './trendyol.mjs';
 import { devices, deviceFromRequest, pairDevice, removeDevice, setActive, queuePc, takeQueue, deviceHello, pcStatus, setWorkMode, removeRule, setTrust, activeDevice, isOnline, queueTo } from './devices.mjs';
@@ -69,10 +70,11 @@ Kurallar:
 - Trendyol: Adil'in Trendyol mağazasıyla ilgili sorularda (sipariş, ciro, müşteri sorusu, stok, iade, ürün onayı) aşağıda "Trendyol mağazası" bölümü verilir; oradaki sayılarla kısa ve net cevap ver, verilmeyeni uydurma. Müşterilerin adı, adresi, telefonu sende yok; sorulursa göremediğini söyle.
   Ürün açma: Adil Trendyol'da yeni ürün açmak isterse ya da açık taslağa bilgi verirse (fiyat, barkod, stok, renk, beden, desi, KDV...) yalnızca [[URUN_TASLAK metin="<Adil'in söylediği ürün bilgisi, eksiksiz>"]] yaz; yeni ve ayrı bir ürünse yeni=evet ekle. Taslağı ve eksikleri sistem söyler. Adil taslağı göndermeni isterse yalnızca [[URUN_GONDER]] yaz; özeti ve onay sorusunu sistem yapar, gönderimi yalnızca Adil'in onayı yapar. Fiyat ya da stok güncelleme, soru cevaplama, kargo bildirimi gibi başka Trendyol işlemlerini şu an yapamazsın; istenirse tek cümleyle söyle.
 - Projeler: Adil "X projesine şunu not et / ekle" derse [[NOT proje="<X>" metin="<not>"]] ekle ve "Not ettim." de. Proje notları aşağıda verilmişse sorulduğunda onlardan cevap ver.
-- Drive raporları: Adil Google Drive'daki proje raporlarında ne değiştiğini sorarsa ("projelerde ne değişti", "raporlarda yeni ne var") yalnızca [[DRIVE is=degisenler]] yaz. Bir projenin son raporunu okumanı isterse yalnızca [[DRIVE is=oku proje="<proje adı>"]] yaz. Bu iki durumda başka bir şey yazma; cevabı sistem okur.
+- Projeler ve Drive raporları (Nerv-Beyin): Adil'in Claude projeleri durumlarını Google Drive'daki Nerv-Beyin klasörüne yazar; kısa özetleri aşağıda "Adil'in projeleri" bölümünde verilir, basit sorulara oradan cevap ver. Adil projelerde ne değiştiğini sorarsa ("projelerde ne değişti", "raporlarda yeni ne var") yalnızca [[DRIVE is=degisenler]] yaz. Tüm projelerin durumunu sorarsa ("projelerde ne var", "projeler ne durumda") yalnızca [[DRIVE is=projeler]] yaz. Bir projede ondan ne beklendiğini sorarsa yalnızca [[DRIVE is=bekleyen proje="<proje adı>"]] yaz (proje söylemezse proje kısmını yazma). Bir projenin raporunu ayrıntılı okumanı isterse yalnızca [[DRIVE is=oku proje="<proje adı>"]] yaz. Bu durumlarda başka bir şey yazma; cevabı sistem okur.
+  Görev iletme: Adil bir projeye iş iletmeni isterse ("şunu X projesine ilet", "X projesine görev ver: ...") yalnızca [[GOREV proje="<proje adı>" baslik="<3-6 kelimelik kısa başlık>" istek="<Adil'in isteği, mümkün olduğunca kendi sözleriyle; içinde çift tırnak kullanma>"]] yaz. Teyidi sistem söyler; proje belirsizse sistem sorar. Şifre, anahtar, kart ya da kimlik bilgisi görev metnine yazılmaz; istenirse yazamayacağını söyle.
 - "Son duyduklarım" bölümü Adil'in sana seslenmeden söyledikleridir. Bunları yalnızca bağlam olarak kullan, kendiliğinden yorumlama.`;
 
-const ACTION_RE = /\[\[\s*(AC|AÇ|KAPAT|PC|PANEL|ARASTIR|ARAŞTIR|NOT|DRIVE|HATIRLA_SOR|HATIRLA|UNUT|URUN_TASLAK|URUN_GONDER|ÜRÜN_TASLAK|ÜRÜN_GÖNDER)\b([^\]]*)\]\]/giu;
+const ACTION_RE = /\[\[\s*(AC|AÇ|KAPAT|PC|PANEL|ARASTIR|ARAŞTIR|NOT|DRIVE|GOREV|GÖREV|HATIRLA_SOR|HATIRLA|UNUT|URUN_TASLAK|URUN_GONDER|ÜRÜN_TASLAK|ÜRÜN_GÖNDER)\b([^\]]*)\]\]/giu;
 const PLACES = new Set(['tam', 'sol', 'sag', 'ust', 'alt', 'sol-ust', 'sag-ust', 'sol-alt', 'sag-alt']);
 const ascii = (s) => String(s || '').toLocaleLowerCase('tr').replace(/ğ/g, 'g').replace(/ü/g, 'u').replace(/ş/g, 's').replace(/ı/g, 'i').replace(/ö/g, 'o').replace(/ç/g, 'c');
 
@@ -125,7 +127,14 @@ export function extractActions(reply) {
     if (/^drive$/i.test(verb)) {
       const what = ascii(get('is') || '');
       if (what.startsWith('oku')) { const project = quoted('proje'); if (project) actions.push({ type: 'drive', do: 'oku', project: project.slice(0, 80) }); }
+      else if (what.startsWith('proje')) actions.push({ type: 'drive', do: 'projeler' });
+      else if (what.startsWith('bekle')) actions.push({ type: 'drive', do: 'bekleyen', project: quoted('proje').slice(0, 80) });
       else actions.push({ type: 'drive', do: 'degisenler' });
+      return '';
+    }
+    if (/^g[oö]rev$/iu.test(verb)) {
+      const istek = quoted('istek');
+      if (istek) actions.push({ type: 'gorev', project: quoted('proje').slice(0, 80), title: quoted('baslik').slice(0, 120), text: istek.slice(0, 4000) });
       return '';
     }
     if (/^[uü]r[uü]n_ta/iu.test(verb)) {
@@ -826,7 +835,10 @@ async function converse(store, config, text, memory, screens = 1, { followUp = f
   const recent = journal.slice(-JOURNAL_CONTEXT);
   system += projectsContext(await loadProjects(store));
   const driveIndex = (await store.get('drive:index')) || [];
-  if (driveIndex.length) system += `\n\nDrive'daki proje raporları: ${[...new Set(driveIndex.map((f) => f.project))].slice(0, 20).join(', ')}.`;
+  const brief = projectsBrief(driveIndex, await loadTasks(store));
+  if (brief) system += brief;
+  const others = [...new Set(driveIndex.filter((f) => f.kind === 'rapor' || !f.kind).map((f) => f.project))];
+  if (others.length) system += `\n\nDrive'daki diğer proje raporları: ${others.slice(0, 20).join(', ')}.`;
   const bridgeLast = await store.get('bridge:last');
   if (bridgeLast && Date.now() - bridgeLast.at < 3_600_000) system += `\n\nBilgisayardaki Claude'un (köprü) son cevabı. Soru: ${bridgeLast.q}\nCevap: ${bridgeLast.a}`;
   if (recent.length) system += `\n\nSon duyduklarım:\n${recent.map((j) => `[${j.t}] ${j.text}`).join('\n')}`;
@@ -863,7 +875,7 @@ async function converse(store, config, text, memory, screens = 1, { followUp = f
     reply = [...stream.sent, tail].filter(Boolean).join(' ');
   }
   const pc = all.filter((a) => a.type === 'pc');
-  const actions = all.filter((a) => !['pc', 'research', 'note', 'drive', 'kbadd', 'kbask', 'kbdel', 'tydraft', 'tysend'].includes(a.type));
+  const actions = all.filter((a) => !['pc', 'research', 'note', 'drive', 'gorev', 'kbadd', 'kbask', 'kbdel', 'tydraft', 'tysend'].includes(a.type));
   const tySaid = await applyTyActions(store, config, all, actions);
   if (tySaid) { reply = tySaid; rest = tySaid; }
   const kbSaid = await applyKbActions(store, all, text, reply);
@@ -876,7 +888,10 @@ async function converse(store, config, text, memory, screens = 1, { followUp = f
   if (drive) {
     const summarize = summarizer(store, config);
     try {
-      const r = drive.do === 'oku' ? await readSpeech(store, summarize, drive.project) : await changesSpeech(store, summarize);
+      const r = drive.do === 'oku' ? await readSpeech(store, summarize, drive.project)
+        : drive.do === 'projeler' ? await projectsSpeech(store, summarize)
+          : drive.do === 'bekleyen' ? await expectedFor(store, summarize, drive.project)
+            : await changesSpeech(store, summarize);
       reply = r.text;
       rest = r.text;
       if (r.id) actions.push({ type: 'report', source: 'drive', id: r.id });
@@ -884,6 +899,12 @@ async function converse(store, config, text, memory, screens = 1, { followUp = f
       if (!(e instanceof DriveError)) throw e;
       reply = e.message;
     }
+  }
+  const gorev = all.find((a) => a.type === 'gorev');
+  if (gorev) {
+    const r = await createTask(store, (await store.get('drive:index')) || [], { proje: gorev.project, baslik: gorev.title, istek: gorev.text });
+    reply = r.say;
+    rest = r.say;
   }
   for (const a of all) {
     if (a.type === 'research') await queueResearch(store, a.topic, a.project);
@@ -1258,9 +1279,15 @@ export async function handle(req, store) {
       if (path === '/api/pc/result') {
         const entry = { t: stamp(), pc: dev.name, id: String(body.id || '').slice(0, 20), do: String(body.do || '').slice(0, 20), ok: !!body.ok, message: String(body.message || '').slice(0, 200) };
         await store.set('pclog', [...((await store.get('pclog')) || []), entry].slice(-50));
+        if (body.do === 'gorev_yaz') await taskResult(store, String(body.file || '').slice(0, 120), !!body.ok, String(body.message || ''));
         return json({ ok: true });
       }
-      if (path === '/api/pc/hello') { await deviceHello(store, dev, helloInfo(body)); return json({ ok: true }); }
+      if (path === '/api/pc/hello') {
+        const info = helloInfo(body);
+        await deviceHello(store, dev, info);
+        if (info.beyin) await flushTasks(store); // bekleyen gorevler Drive klasorune yazilsin
+        return json({ ok: true });
+      }
       if (path === '/api/pc/approval') return json(await createApproval(store, dev, body));
       return json(await bridgePart(store, body, dev.id));
     }
@@ -1424,7 +1451,17 @@ export async function handle(req, store) {
     }
     if (path === '/api/projects' && req.method === 'GET') {
       const all = await loadProjects(store);
-      return json({ projects: Object.entries(all).map(([key, p]) => ({ key, name: p.name, notes: p.notes.length, research: (p.research || []).length, last: p.notes.at(-1)?.text?.slice(0, 120) || '' })) });
+      const index = (await store.get('drive:index')) || [];
+      const beyin = projectStates(index).sort((a, b) => String(b.modifiedTime).localeCompare(String(a.modifiedTime))).map((f) => ({ id: f.id, project: f.project, updated: f.updated || f.modifiedTime, ozet: String(f.ozet || '').slice(0, 300), bekleyen: String(f.bekleyen || '').slice(0, 200) }));
+      const tasks = (await loadTasks(store)).slice(-10).reverse().map((t) => ({ file: t.file, proje: t.proje, baslik: t.baslik, state: t.state, durum: t.durum, error: t.error || null }));
+      return json({ projects: Object.entries(all).map(([key, p]) => ({ key, name: p.name, notes: p.notes.length, research: (p.research || []).length, last: p.notes.at(-1)?.text?.slice(0, 120) || '' })), beyin, tasks });
+    }
+    // Nerv-Beyin: Drive degisikliklerini izler (son tarama eskiyse yeniden tarar), bekleyen gorevleri
+    // yazabilen makineye gonderir ve tamamlanan gorevleri bir kez bildirir.
+    if (path === '/api/beyin/announce' && req.method === 'GET') {
+      await syncIfStale(store, summarizer(store, config), BEYIN.staleMs);
+      await flushTasks(store);
+      return json({ done: await takeTaskAnnouncements(store) });
     }
     if (path.startsWith('/api/projects/') && req.method === 'GET') {
       const p = (await loadProjects(store))[path.slice('/api/projects/'.length)];

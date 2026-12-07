@@ -151,6 +151,7 @@ export function classify(tool, input = {}, ctx = {}) {
       const p = abs(input.file_path || input.path || input.notebook_path || dirs[0] || '.');
       const bad = forbiddenPath(p, ctx);
       if (bad) return res('yasak', bad, 'Okuma', p);
+      if (ctx.beyinDir && inside(p, ctx.beyinDir)) return res('oto', 'Nerv-Beyin okuma', 'Okuma', p);
       if (inWork(p)) return res('oto', 'çalışma klasöründe okuma', 'Okuma', p);
       return res('sor', 'çalışma klasörü dışından okuma', 'Klasör dışından okuma', p, `Read(${path.dirname(norm(p))})`);
     }
@@ -169,6 +170,7 @@ export function classify(tool, input = {}, ctx = {}) {
       const p = abs(input.file_path || input.notebook_path);
       const bad = forbiddenPath(p, ctx);
       if (bad) return res('yasak', bad, 'Dosya düzenleme', p);
+      if (ctx.beyinDir && inside(p, ctx.beyinDir)) return res('yasak', 'Nerv-Beyin\'de var olan dosya değiştirilmez (yalnızca gorevler/ altına yeni görev)', 'Dosya düzenleme', p);
       if (inWork(p)) return res('oto', 'çalışma klasöründe düzenleme', 'Dosya düzenleme', p);
       return res('sor', 'çalışma klasörü dışına yazma', 'Klasör dışında dosya düzenleme', p, `Edit(${path.dirname(norm(p))})`);
     }
@@ -176,6 +178,10 @@ export function classify(tool, input = {}, ctx = {}) {
       const p = abs(input.file_path);
       const bad = forbiddenPath(p, ctx);
       if (bad) return res('yasak', bad, 'Dosya yazma', p);
+      if (ctx.beyinDir && inside(p, ctx.beyinDir)) {
+        const ok = norm(path.dirname(p)) === norm(path.join(ctx.beyinDir, 'gorevler')) && /\.md$/i.test(p) && !exists(p);
+        return ok ? res('oto', 'Nerv-Beyin: yeni görev dosyası', 'Yeni görev', p) : res('yasak', 'Nerv-Beyin\'de yalnızca gorevler/ altına yeni görev dosyası yazılır', 'Dosya yazma', p);
+      }
       const mine = ctx.created?.has(norm(p));
       if (exists(p) && !mine) return res('hepsor', 'var olan dosyanın üzerine yazma', 'Dosyanın üzerine yazma', p);
       if (inWork(p)) return res('oto', 'çalışma klasöründe yeni dosya', 'Yeni dosya', p);

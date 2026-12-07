@@ -43,7 +43,7 @@ const HERE = path.dirname(fileURLToPath(import.meta.url));
  * --permission-prompt-tool ile Nerv izin kapisina gider (izin-mcp.mjs -> yardimci -> kurallar / Adil).
  * Onceden izin verilen arac yok (--allowedTools bos); --dangerously-skip-permissions YOK.
  */
-export function claudeWorkArgs({ prompt, resume = null, memory = '', workDirs = [], mcpConfig, maxTurns = 40, platform = process.platform } = {}) {
+export function claudeWorkArgs({ prompt, resume = null, memory = '', workDirs = [], beyinDir = null, mcpConfig, maxTurns = 40, platform = process.platform } = {}) {
   const q = String(prompt || '').trim().slice(0, MAX_PROMPT);
   if (!q) throw new Error('Soru boş.');
   if (!mcpConfig) throw new Error('İzin kapısı ayarı eksik.');
@@ -64,6 +64,8 @@ export function claudeWorkArgs({ prompt, resume = null, memory = '', workDirs = 
     '--max-turns', String(maxTurns),
   ];
   for (const d of workDirs.slice(1)) args.push('--add-dir', d);
+  // Nerv-Beyin (Adil'in projelerinin ortak klasoru): okunur; yazma yalnizca gorevler altina yeni dosya (izin.mjs)
+  if (beyinDir && !workDirs.includes(beyinDir)) args.push('--add-dir', beyinDir);
   if (resume) {
     if (!/^[A-Za-z0-9][\w-]{7,79}$/.test(resume)) throw new Error('Oturum kimliği bozuk.');
     args.push('--resume', resume);
@@ -71,6 +73,7 @@ export function claudeWorkArgs({ prompt, resume = null, memory = '', workDirs = 
   const sys = ['Bu istek Adil\'in sesli asistanı Nerv üzerinden geliyor. Türkçe cevap ver.',
     'Sesli asistan üzerinden konuşuyorsun: cevabın ilk bir iki cümlesi (en çok ~30 kelime) sesli okunur; orada yalnızca sonucu söyle. Araç çıktısı, dosya yolu, kod ve liste ilk cümlelerde olmasın. Ayrıntıyı yalnızca istenirse ya da gerçekten gerekiyorsa sonra yaz; "ayrıntı panelde" gibi bir şey söyleme.',
     'İş modundasın: çalışma klasörlerinde dosya oluşturup düzenleyebilirsin. Komut çalıştırma, klasör dışına yazma, silme, üzerine yazma, gönderme ve yayınlama Adil\'in onayına gider; reddedilirse başka yoldan aynı işi yapmaya çalışma, Adil\'e söyle.',
+    beyinDir ? beyinNote(beyinDir, true) : '',
     memory ? `\nNerv hafıza özeti (Adil hakkında):\n${String(memory).slice(0, 8000)}` : ''].join('\n');
   if (!resume) args.push('--append-system-prompt', sys);
   return args;
@@ -103,7 +106,12 @@ export function checkWorkDirs(dirs = [], { home = process.env.USERPROFILE || '',
 }
 
 /** claude -p arguman dizisi (saf; testlerde kullanilir). */
-export function claudeArgs({ prompt, resume = null, memory = '', web = false, maxTurns = 15 } = {}) {
+/** Nerv-Beyin klasoru hakkinda sistem notu. */
+export function beyinNote(dir, work) {
+  return `Adil'in projelerinin ortak klasörü Nerv-Beyin: ${dir} (biçimi BENI-OKU.md anlatır; projeler/<ad>/durum.md her projenin durumu, gorevler/ iletilen görevler). Okuyabilirsin.${work ? ' Bu klasörde yalnızca gorevler/ altına YENİ görev dosyası oluşturabilirsin; raporları değiştirme, hiçbir şey silme.' : ''}`;
+}
+
+export function claudeArgs({ prompt, resume = null, memory = '', web = false, maxTurns = 15, beyinDir = null } = {}) {
   const q = String(prompt || '').trim().slice(0, MAX_PROMPT);
   if (!q) throw new Error('Soru boş.');
   const tools = web ? [...SAFE_TOOLS, 'WebSearch'] : SAFE_TOOLS;
@@ -118,6 +126,7 @@ export function claudeArgs({ prompt, resume = null, memory = '', web = false, ma
     '--strict-mcp-config',
     '--max-turns', String(maxTurns),
   ];
+  if (beyinDir) args.push('--add-dir', beyinDir);
   if (resume) {
     if (!/^[A-Za-z0-9][\w-]{7,79}$/.test(resume)) throw new Error('Oturum kimliği bozuk.');
     args.push('--resume', resume);
@@ -125,6 +134,7 @@ export function claudeArgs({ prompt, resume = null, memory = '', web = false, ma
   const sys = ['Bu soru Adil\'in sesli asistanı Nerv üzerinden geliyor. Türkçe cevap ver.',
     'Sesli asistan üzerinden konuşuyorsun: cevabın ilk bir iki cümlesi (en çok ~30 kelime) sesli okunur; orada yalnızca sonucu söyle. Araç çıktısı, dosya yolu, kod ve liste ilk cümlelerde olmasın. Ayrıntıyı yalnızca istenirse ya da gerçekten gerekiyorsa sonra yaz; "ayrıntı panelde" gibi bir şey söyleme.',
     'Yalnızca okuyabilirsin; dosya değiştirme ya da komut çalıştırma isteme.',
+    beyinDir ? beyinNote(beyinDir, false) : '',
     memory ? `\nNerv hafıza özeti (Adil hakkında):\n${String(memory).slice(0, 8000)}` : ''].join('\n');
   if (!resume) args.push('--append-system-prompt', sys);
   return args;
@@ -361,15 +371,15 @@ export function createBridge({ cfg, log, spawnFn = spawn, now = Date.now, timeou
           const dirs = dirCheck(cfg.workDirs || [], { helperDir });
           const problem = settingsCheck();
           if (problem) throw new Error(problem);
-          gate = await startGate(job, { workDirs: dirs, helperDir, created: new Set() }, [...(action.rules || [])].filter((k) => /^(Bash|Read|Edit|Write|WebFetch)\(/.test(k)), audit, action.trust === 'rahat' ? 'rahat' : 'dikkatli');
+          gate = await startGate(job, { workDirs: dirs, helperDir, beyinDir: cfg.beyinDir || null, created: new Set() }, [...(action.rules || [])].filter((k) => /^(Bash|Read|Edit|Write|WebFetch)\(/.test(k)), audit, action.trust === 'rahat' ? 'rahat' : 'dikkatli');
           const mcpConfig = { mcpServers: { nervizin: { command: process.execPath, args: [path.join(HERE, 'izin-mcp.mjs')], env: { NERV_IZIN_PORT: String(gate.port), NERV_IZIN_TOKEN: gate.token } } } };
-          args = [...claudeWorkArgs({ prompt: action.prompt, resume: action.resume, memory: action.memory, workDirs: dirs, mcpConfig })];
+          args = [...claudeWorkArgs({ prompt: action.prompt, resume: action.resume, memory: action.memory, workDirs: dirs, beyinDir: cfg.beyinDir || null, mcpConfig })];
           cwd = dirs[0];
           limit = cfg.workTimeoutMin ? cfg.workTimeoutMin * 60_000 : WORK_TIMEOUT_MS;
         } else {
           cwd = cfg.bridgeDir;
           if (!cwd || !fs.existsSync(cwd)) throw new Error('Köprü klasörü ayarlı değil ya da yok. kur.bat ile seç.');
-          args = [...claudeArgs({ prompt: action.prompt, resume: action.resume, memory: action.memory, web: !!cfg.bridgeWeb })];
+          args = [...claudeArgs({ prompt: action.prompt, resume: action.resume, memory: action.memory, web: !!cfg.bridgeWeb, beyinDir: cfg.beyinDir || null })];
         }
         const exe = findClaude(cfg);
         args = [...exe.pre, ...args];

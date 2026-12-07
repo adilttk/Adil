@@ -8,6 +8,7 @@
 //   node nerv-pc.mjs kopru <klasor>                            Claude koprusunun okuyacagi tek klasor
 //   node nerv-pc.mjs is-modu ac <klasor...> | kapat              is modunun yerel onayi
 //   node nerv-pc.mjs durdur                                    calisan yardimciyi durdurur
+//   node nerv-pc.mjs beyin <klasor>                            Nerv-Beyin'in yerel Drive klasoru (gorev dosyalari icin)
 //   node guncelle.mjs                                          dosyalari Nerv'den indirip SHA-256 ile dogrular
 //
 // Claude koprusu (kopru.mjs): Nerv'den gelen soruyu bu bilgisayardaki Claude Code'a salt okunur sorar.
@@ -22,7 +23,7 @@ import { createBridge, checkWorkDirs, gitBashPath } from './kopru.mjs';
 import { applyUpdate } from './guncelle.mjs';
 
 /** Yardimcinin surumu: Nerv Ayarlar'da gosterilir, yenisi varsa "Yardimciyi guncelle" cikar. */
-export const HELPER_VERSION = '1.0.0';
+export const HELPER_VERSION = '1.1.0';
 
 export const HOME_DIR = process.env.NERV_PC_DIR || path.join(process.env.LOCALAPPDATA || os.homedir(), 'NervPC');
 const CONFIG = path.join(HOME_DIR, 'config.json');
@@ -71,6 +72,51 @@ export function repairConfig(cfg) {
     if (JSON.stringify(dirs) !== JSON.stringify(cfg.workDirs)) { next.workDirs = dirs; changed = true; }
   }
   return changed ? next : null;
+}
+
+// ---- Nerv-Beyin -----------------------------------------------------------------
+// Google Drive masaustu uygulamasinin yerel klasorundeki Nerv-Beyin. Yardimci burada YALNIZCA
+// gorevler\ altina YENI dosya olusturur: uzerine yazma, silme, baska klasor yok.
+
+export const TASK_FILE_RE = /^\d{4}-\d{2}-\d{2}-\d{4}-[a-z0-9][a-z0-9-]{0,90}\.md$/;
+
+/** Nerv-Beyin klasoru: ayardaki yol, NERV_BEYIN ortam degiskeni ya da Drive'in bilinen yerleri. */
+export function findBeyin(cfg = {}, { env = process.env, exists = fs.existsSync, platform = process.platform } = {}) {
+  const ok = (p) => { try { return !!p && exists(path.join(p, 'gorevler')) ? path.resolve(p) : null; } catch { return null; } };
+  if (cfg.beyinDir) return ok(cfg.beyinDir);
+  if (env.NERV_BEYIN) return ok(env.NERV_BEYIN);
+  if (platform !== 'win32') return null;
+  for (const letter of 'GHIJKLMNOPDEF') {
+    for (const name of ["Drive'ım", 'My Drive', 'Drive’ım']) {
+      const hit = ok(path.win32.join(`${letter}:\\`, name, 'Nerv-Beyin'));
+      if (hit) return hit;
+    }
+  }
+  return null;
+}
+
+/**
+ * Gorev dosyasini yazar. Yalnizca <beyin>\gorevler\<ad>.md, yalnizca yeni dosya (varsa hata).
+ * Ad ve yol dogrulanir; sembolik baglantiyla klasor disina cikilamaz.
+ */
+export function writeTask(beyinDir, file, content, { fsImpl = fs } = {}) {
+  if (!beyinDir) throw new Error('Nerv-Beyin klasörü bu bilgisayarda bulunamadı.');
+  const name = String(file || '');
+  if (!TASK_FILE_RE.test(name)) throw new Error('Görev dosyası adı geçersiz.');
+  const text = String(content ?? '');
+  if (!text.trim() || text.length > 20_000) throw new Error('Görev metni boş ya da çok uzun.');
+  const root = fsImpl.realpathSync(beyinDir);
+  const dir = fsImpl.realpathSync(path.join(root, 'gorevler'));
+  if (path.dirname(dir) !== root || path.basename(dir) !== 'gorevler') throw new Error('gorevler klasörü Nerv-Beyin içinde değil.');
+  const target = path.join(dir, name);
+  if (path.dirname(target) !== dir) throw new Error('Görev dosyası yolu geçersiz.');
+  try {
+    fsImpl.writeFileSync(target, text, { encoding: 'utf8', flag: 'wx' }); // wx: dosya varsa yazmaz
+  } catch (e) {
+    if (e.code === 'EEXIST') throw new Error('Bu adla görev dosyası zaten var.');
+    throw e;
+  }
+  return target;
 }
 
 async function ask(q) {
@@ -331,6 +377,17 @@ async function main(argv) {
     console.log('Bu makinede iş modu açıldı. Nerv › Ayarlar › Bilgisayar yardımcısı bölümünde bu makine için de açman gerekir. Yardımcıyı yeniden başlat.');
     return;
   }
+  if (cmd === 'beyin') {
+    const cfg = readConfig();
+    if (!cfg) throw new Error('Önce eşleştir.');
+    const r = cleanDir(a1);
+    if (r.error) throw new Error(r.error);
+    if (!fs.existsSync(path.join(r.dir, 'gorevler'))) throw new Error(`"${r.dir}" içinde gorevler klasörü yok. Google Drive masaüstü uygulamasındaki Nerv-Beyin klasörünü seç.`);
+    fs.writeFileSync(CONFIG, JSON.stringify({ ...cfg, beyinDir: r.dir }, null, 2));
+    log({ olay: 'beyin-klasoru', dir: r.dir });
+    console.log(`Nerv-Beyin klasörü: ${r.dir}`);
+    return;
+  }
   if (cmd === 'durdur') {
     fs.writeFileSync(STOP, 'durdur');
     console.log('Durdurma isteği bırakıldı; yardımcı birkaç saniye içinde kapanır.');
@@ -341,7 +398,9 @@ async function main(argv) {
   if (!cfg?.server || !cfg?.key) throw new Error('Önce eşleştir: node nerv-pc.mjs eslestir <nerv adresi> <cihaz anahtarı>');
   try { fs.unlinkSync(STOP); } catch { /* yoksa sorun yok */ }
   process.title = 'Nerv PC Yardimcisi';
-  log({ olay: 'basladi', server: cfg.server, kuru: dry });
+  const beyinDir = findBeyin(cfg);
+  log({ olay: 'basladi', server: cfg.server, kuru: dry, beyin: beyinDir });
+  if (beyinDir) cfg.beyinDir = beyinDir; // kopru de okuyabilsin (yalnizca bellekte)
   const bridge = createBridge({
     cfg, log, helperDir: HOME_DIR,
     // Is modu onaylari: yardimci yalnizca ister ve sonucu okur; karari Nerv sayfasi verir
@@ -352,7 +411,7 @@ async function main(argv) {
   const gb = win ? gitBashPath() : null;
   if (win) log(gb ? { olay: 'git-bash', yol: gb } : { olay: 'uyari', mesaj: 'Git for Windows (Git Bash) bulunamadı: Claude komutları PowerShell aracıyla çalıştıracak. Sorun olursa Git for Windows kur (KOPRU-KURULUM.md).' });
   // Kopru bilgisi Nerv'e bildirilir (klasor ayarli mi); soru icerigi degil
-  await call(cfg, '/api/pc/hello', { bridge: { version: HELPER_VERSION, platform: process.platform, ...(win ? { gitBash: !!gb } : {}), dir: cfg.bridgeDir ? path.basename(cfg.bridgeDir) : null, ready: !!(cfg.bridgeDir && fs.existsSync(cfg.bridgeDir)), work: cfg.workMode === true, workDirs: (cfg.workDirs || []).map((d) => path.basename(d)) } }).catch(() => {});
+  await call(cfg, '/api/pc/hello', { bridge: { version: HELPER_VERSION, platform: process.platform, ...(win ? { gitBash: !!gb } : {}), dir: cfg.bridgeDir ? path.basename(cfg.bridgeDir) : null, ready: !!(cfg.bridgeDir && fs.existsSync(cfg.bridgeDir)), work: cfg.workMode === true, beyin: !!beyinDir, workDirs: (cfg.workDirs || []).map((d) => path.basename(d)) } }).catch(() => {});
   let wait = POLL_MS;
   for (;;) {
     if (fs.existsSync(STOP)) {
@@ -387,6 +446,17 @@ async function main(argv) {
             log({ olay: 'guncelle', ok: false, message: e.message });
             await call(cfg, '/api/pc/result', { id: c.id, do: 'guncelle', ok: false, message: e.message }).catch(() => {});
           }
+          continue;
+        }
+        if (c.action?.do === 'gorev_yaz') {
+          let ok = true;
+          let message;
+          try {
+            if (dry) message = 'kuru çalışma: yazılmadı';
+            else message = `yazıldı: ${path.basename(writeTask(beyinDir, c.action.file, c.action.content))}`;
+          } catch (e) { ok = false; message = e.message; }
+          log({ olay: 'gorev', id: c.id, dosya: String(c.action.file || '').slice(0, 120), ok, message });
+          await call(cfg, '/api/pc/result', { id: c.id, do: 'gorev_yaz', file: c.action.file, ok: ok && !dry, message }).catch(() => {});
           continue;
         }
         if (c.action?.do === 'claude_dur') {
