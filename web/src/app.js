@@ -16,6 +16,7 @@ import { initBridge } from './bridge-ui.js';
 import { friendlyError } from './ux.js';
 import { applyTheme, themeCards, createPrefs, initSettingsSearch, startStateLine, showVersion, showHelperUpdate, runOnboarding } from './shell.js';
 import { voiceLimiter, DETAIL_RE } from '../../brain/voicecut.mjs';
+import { forVoice } from '../../brain/sesli.mjs';
 
 const $ = (id) => document.getElementById(id);
 const store = {
@@ -1184,7 +1185,8 @@ function startTalk({ force = false, onFirstAudio = null } = {}) {
   })();
   return {
     add(text) {
-      for (const p of splitSentences(text)) parts.push(p);
+      // Yol, dosya adi, komut, kimlik, adres sesli okunmaz; tarihler dogal okunur
+      for (const p of splitSentences(forVoice(text))) if (/[\p{L}\d]/u.test(p)) parts.push(p);
       mouth.prefetch(parts[0]);
       wake?.();
     },

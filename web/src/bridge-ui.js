@@ -2,6 +2,7 @@
 // tam cevabi "Claude koprusu" panelinde gosterir. Ayarlar'daki kopru bolumu de burada.
 
 import { voiceCut, speakable } from '../../brain/voicecut.mjs';
+import { approvalsSpeech } from '../../brain/sesli.mjs';
 const READ_MS = 600;
 const SPOKEN_MAX = 260; // sesli okunacak en uzun kisim; gerisi panelde
 
@@ -102,12 +103,16 @@ export function initBridge({ $, api, log, speak, refreshPanels: refreshOuter }) 
   /** Yeni onay istegini ekrana ve kisaca sese verir. */
   function setApprovals(list) {
     approvals = list || [];
+    const fresh = [];
     for (const a of approvals) {
       if (announced.has(a.id)) continue;
       announced.add(a.id);
+      fresh.push(a);
+      // Teknik ayrinti (yol, komut) yalnizca yazida ve kartta; seste tek kisa dogal soru
       log('err', `Claude izin istiyor (${TIER[a.tier]}): ${a.summary} — ${a.detail}`);
-      const short = a.detail.length > 80 ? `${a.detail.slice(0, 80)}…` : a.detail;
-      speak(`Claude izin istiyor: ${a.summary}. ${short}. ${a.tier === 'hepsor' ? 'Ekrandaki onay düğmesine bas.' : 'Onaylıyor musun?'}`);
+    }
+    if (fresh.length) {
+      speak(approvalsSpeech(fresh, approvals.length));
       refreshPanels();
       maybeOverlay(true);
     }

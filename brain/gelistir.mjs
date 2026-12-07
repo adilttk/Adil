@@ -201,7 +201,7 @@ export async function requestPublish(store, now = Date.now()) {
   dev.status = 'onay-bekliyor';
   await setDev(store, dev);
   return screenOnly
-    ? `Güvenlik dosyaları değişti (${dev.security.slice(0, 3).join(', ')}). Yayını yalnızca ekrandaki Geliştirme kartından onaylayabilirsin.`
+    ? 'Güvenlik dosyaları değişti. Yayını yalnızca ekrandaki Geliştirme kartından onaylayabilirsin.'
     : `Yayına hazır: ${dev.files.length} dosya. Onaylıyor musun? "Evet" de ya da ekrandan onayla.`;
 }
 

@@ -11,6 +11,10 @@
 - Yeni **Geliştirme** paneli: durum, istekler, değişen dosyalar, test/build, fark, Yayınla/Onayla/Geri al/İptal.
 - İzinler sıkılaştı: `.env`, `.dev.vars`, wrangler girişi ve GitHub belirteci hiçbir işte okunamaz.
   Geliştirme işinde Claude yayınlayamaz, push/commit edemez, dal değiştiremez, `.git` içine yazamaz.
+- **İnsan gibi okuma:** izin isteklerinde Nerv dosya adı, yol ya da komut okumaz; tek kısa soru sorar
+  ("İşler klasöründe yeni bir dosya oluşturayım mı?", "Bir program kurmam gerekiyor, kurayım mı?").
+  Birden çok izin bekliyorsa "3 izin bekliyor, ekrana bakar mısın?" der. Ayrıntı kartta kalır.
+  Bütün sesli cevaplarda yol, adres, dosya adı, sürüm kimliği ve kod okunmaz; tarihler "7 Aralık 2026" diye okunur.
 - Yardımcı 1.2.0. Sunucuda kurulum: `desktop\gelistirme-kur.bat`, ayrıntı GELISTIRME.md.
 
 ## 1.1 — Nerv-Beyin: projeler Nerv'e bağlı
