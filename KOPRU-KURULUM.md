@@ -110,3 +110,94 @@ Sunucu için notlar:
 - `--verbose` ile `stream-json`'ın birlikte gerekip gerekmediği ve `system/init` olayının alan adları belgelerde yalnızca SDK türlerinden çıkarıldı.
   Ayrıştırıcı iki duruma da dayanıklı: parça parça metin gelmezse tamamlanmış mesajı, o da yoksa `result` alanını kullanır.
 - Giriş yapılmamışsa Claude hata metnini `result` içinde verir. Nerv bunu panelde ve sesle "Claude cevap veremedi: …" diye söyler.
+
+## Sunucuda iş modu (yazma ve onaylı komut)
+
+Varsayılan mod **salt okunur**dur. İş modunda Claude, makinedeki çalışma klasörlerinde dosya oluşturup düzenleyebilir.
+Komut çalıştırma gibi işler Nerv ekranında **senin onayına** gelir.
+
+İş modu **makine başınadır** ve **iki anahtar** ister. İkisi birden açık değilse köprü iş modunda çalışmaz:
+1. **Nerv'de:** Ayarlar › Bilgisayar yardımcısı › makinenin yanındaki **İş modunu aç…**. Önce onay penceresi çıkar, sonra Nerv şifreni yeniden girersin.
+2. **Makinede:**
+
+   ```powershell
+   node "$env:LOCALAPPDATA\NervPC\nerv-pc.mjs" is-modu ac "D:\Isler" "D:\Projeler"
+   ```
+
+   Komut klasörleri gösterir ve büyük harfle `EVET` yazmanı ister. `kur.bat` da kurulum sonunda bunu sorar.
+   Kapatmak için `is-modu kapat`. Sonra yardımcıyı yeniden başlat.
+
+### Kademeler (kuralla belirlenir, model karar vermez)
+
+| Kademe | Ne | Nasıl |
+|---|---|---|
+| **Otomatik** | Okuma ve arama, web araması, sorgusuz web sayfası okuma, çalışma klasörlerinde yeni dosya ve düzenleme | Sormadan yapılır, günlüğe yazılır |
+| **Sor (hatırlanabilir)** | Tanınan komutlar (npm, git status, python, dotnet...), paket kurma, çalışma klasörü dışına yeni dosya ya da düzenleme, klasör dışından okuma, parametreli web adresi | Ekranda düğme ya da sesle "evet". **Bunu hep yap** / "evet, hep yap" derse o kalıp (ör. `Bash(npm test)`) o makinede izin listesine girer. Liste Ayarlar'da görünür ve silinebilir. |
+| **Her seferinde sor** | Silme, taşıma, yeniden adlandırma, var olan dosyanın üzerine yazma; disk, format, kayıt defteri, servis, güvenlik duvarı, kullanıcı işlemleri; ödeme, sipariş; e-posta ve dışarıya dosya ya da veri gönderme; git push, yayınlama, deploy; kimlik bilgisi; gizli veya dolaylı komut (`iex`, `-EncodedCommand`, `$(...)`); **tanınmayan her komut ve araç** | **Hatırlanmaz.** Yalnızca ekrandaki **Onayla** düğmesi (ek onay penceresiyle) ya da kayıtlı ses profilinle eşleşen sesli "onaylıyorum". Ses profili yoksa yalnızca düğme. Yazılı sohbetle onaylanmaz. |
+| **Yasak** | Güvenlik yazılımını ya da güvenlik duvarını kapatma; yardımcının kendi dosyaları ve günlüğü (`NervPC`); Claude'un izin ve ayar dosyaları (`.claude`, `.mcp.json`, `--dangerously...`); SSH, bulut ve git kimlik dosyaları; yedek ve önyükleme silme; alt ajan (Task) ve başka MCP araçları | Hiç yapılmaz, sorulmaz |
+
+Birden çok parçalı komutta (`a && b`) en sıkı parçanın kademesi geçerlidir. Böyle bir komut tek bir kuralla hatırlanmaz.
+
+### Onay nasıl gelir
+
+1. Claude bir araç çağırır. Claude Code, çağrıyı `--permission-prompt-tool` ile Nerv izin kapısına sorar.
+   - Kapı `desktop/izin-mcp.mjs` dosyasıdır ve yalnızca bu çalışmaya özel bir belirteçle `127.0.0.1` üzerinden yardımcıya bağlanır.
+2. Yardımcı kuralla sınıflandırır. Otomatik ya da yasaksa hemen cevaplar. Değilse isteği Nerv'e yollar.
+3. Nerv sayfası **Claude köprüsü** panelinde kartı gösterir ve kısaca okur. Kartta komutun kendisi ya da hedef yol, kademe ve neden yazar.
+4. Karar yalnızca Nerv sayfasından (şifreyle) gelir.
+   - Cihaz anahtarı onay veremez, yalnızca sonucu okur.
+   - Model çıktısı onay sayılmaz. Nerv'in kendi sesi ve yankısı sayfada elenir.
+   - Her onay tek istek içindir ve bir kez kullanılır.
+5. 5 dakika içinde cevap gelmezse istek **reddedilir**. İş kendiliğinden ilerlemez.
+6. "Nerv, dur" ya da **Durdur**: süreç kapanır, bekleyen bütün onaylar reddedilir.
+
+Her araç çağrısı, onay ya da ret ve sonuç iki yere yazılır:
+- Makinede `%LOCALAPPDATA%\NervPC\nerv-pc.log` dosyasına.
+- Nerv'de **İzin günlüğü** bölümüne (panelde, son 300 kayıt).
+
+### Ek güvenlik
+
+- `--dangerously-skip-permissions` ve `bypassPermissions` kullanılmaz. Önceden izinli araç yoktur. Hepsi izin kapısından geçer.
+- Proje ayarları ve klasördeki `.mcp.json` yüklenmez. Claude kendi izin dosyalarını yazamaz (yasak).
+- `%USERPROFILE%\.claude\settings.json` içinde izin kapısını atlatacak kurallar varsa iş modu **çalışmaz** ve nedenini söyler. Bunlar: okuma dışı `permissions.allow` kuralları, `defaultMode` ya da `hooks`.
+- Çalışma klasörü diskin kökü, kullanıcı klasörünün tamamı, `AppData`, `Windows`, `Program Files` ya da yardımcının klasörü olamaz.
+- Nerv'in sırları (Trendyol, ses ve Drive anahtarları, Nerv şifresi) makinede değil Cloudflare'de durur. Köprüdeki Claude bunlara erişemez.
+  - Makinede yalnızca cihaz anahtarı vardır (`NervPC\config.json`). Bu dosyaya erişim yasaktır.
+  - Bu anahtar onay veremez. Trendyol ürün gönderimi gibi Nerv içi onaylar aynen geçerlidir.
+- **Sınır (açıkça):** Claude, yardımcıyla aynı Windows kullanıcısıyla çalışır. Windows'ta Claude Code'un kum havuzu (sandbox) yok.
+  - Kurallar adı geçen yolları ve kalıpları engeller. Ama onayladığın bir komut o kullanıcının yapabildiği her şeyi yapabilir.
+  - Bu yüzden onay kartındaki komutu oku. Emin değilsen **Reddet**.
+  - Daha sıkı ayrım için Claude'u ayrı bir Windows kullanıcısında çalıştırmak sonraki adımdır.
+
+### Sunucuda kurulum
+
+1. Sunucuya Node.js LTS'yi ve Claude Code'u kur. **Kendi hesabınla** bir kez `claude` yazıp giriş yap ve `/exit` ile çık.
+2. Çalışma klasörlerini oluştur (ör. `D:\Isler`).
+3. Nerv › Ayarlar'da makineye "Bulut sunucu" adını ver ve anahtar oluştur. `desktop\kur.bat`'ı çalıştır.
+   - Anahtarı yapıştır, köprü klasörünü seç.
+   - "İş modunu şimdi açmak ister misin?" sorusuna `E` de ve `EVET` yaz.
+4. Nerv › Ayarlar'da bu makineyi **etkin** yap ve **İş modunu aç…** ile şifreni girerek aç. Panelde "İŞ MODU" yazmalı.
+
+### İlk deneme komutları
+
+Sırayla dene; her birinde ne olduğunu gör:
+1. "Nerv, Claude'a sor: çalışma klasöründe deneme.txt dosyası oluştur, içine bugünün tarihini yaz."
+   - Otomatik kademedir. Onay sorulmaz, günlükte "izin (otomatik)" görünür.
+2. "Nerv, Claude'a sor: node --version komutunu çalıştır."
+   - Kart çıkar. "Evet" ya da **Onayla** de. **Bunu hep yap** dersen bir daha sorulmaz; kuralı Ayarlar'dan silebilirsin.
+3. "Nerv, Claude'a sor: deneme.txt dosyasını sil."
+   - Kırmızı "her seferinde onay" kartı çıkar. Bu kademe yalnızca düğmeyle ya da doğrulanmış sesinle onaylanır. **Reddet** de ve Claude'un silmediğini gör.
+4. "Nerv, dur": çalışan iş ve bekleyen onaylar kapanır.
+
+### İş modunda denenmeyenler
+
+- Gerçek Claude Code ile hiç denenmedi; bu makinede Claude Code kurulu değil ve iş modu bu makinede açılmadı.
+  - Bütün akış sahte bir `claude` süreciyle denendi. Sahte süreç, izin aracını gerçek gibi MCP üzerinden çağırır (`test/fixtures/fake-claude.mjs`).
+  - Sayfadaki onay kartları tarayıcıda sahte onay istekleriyle denendi.
+- Belgelerden doğrulanamayanlar:
+  - İzin aracının aldığı alanlar. Nerv `tool_name` ve `input` bekler, `tool_input` da kabul eder.
+  - Döndürmesi gereken biçim. Nerv metin olarak `{"behavior":"allow","updatedInput":...}` ya da `{"behavior":"deny","message":...}` döndürür.
+  - Bu çağrıdaki zaman sınırı.
+- `default` izin modunda Claude Code bazı salt okunur komutları ve çalışma klasöründeki okumaları kendi izinli sayabilir. Bunlar izin kapısına hiç gelmeyebilir. Okuma olduğu için bu kabul edildi.
+- Araç adları `--tools` listesinde: `Read,Grep,Glob,Edit,Write,Bash,WebSearch,WebFetch,TodoWrite`. Windows'ta Claude Code'un ayrı bir PowerShell aracı varsa listede yok, o yüzden kullanılamaz.
+- İlk gerçek denemede, Claude kurulduktan sonra bak: deneme 1 sorulmadan yapılmalı, deneme 3 kart çıkarmalı. Kart çıkmadan silme olursa iş modunu hemen kapat ve bana haber ver.
