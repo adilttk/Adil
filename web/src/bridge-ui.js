@@ -1,7 +1,11 @@
 // Claude koprusu (sayfa): canli cevabi kisa araliklarla okur, ilk cumleyi hemen seslendirir,
 // tam cevabi "Claude koprusu" panelinde gosterir. Ayarlar'daki kopru bolumu de burada.
 
-import { voiceCut, speakable } from '../../brain/voicecut.mjs';
+import { voiceCut, voiceLimits, speakable, DEFAULT_ANSWER_LENGTH } from '../../brain/voicecut.mjs';
+let lengthMode = DEFAULT_ANSWER_LENGTH;
+try { lengthMode = localStorage.getItem('nerv.answerLength') || DEFAULT_ANSWER_LENGTH; } catch { /* gizli sekme */ }
+/** Ayarlar > Cevap uzunlugu: kopru cevabi da ayni sinirla okunur. */
+export function setBridgeLength(mode) { lengthMode = mode; }
 import { approvalsSpeech } from '../../brain/sesli.mjs';
 const READ_MS = 600;
 // Bu kadar suredir ne yazi ne yardimci sinyali geldiyse durum bir kez yeniden sorulur, yoksa "cevap gelmedi"
@@ -20,7 +24,7 @@ const el = (tag, cls, text) => {
 export function firstSpoken(text, done = false) {
   // Sesli okunacak kisim: kod, liste, yol ve adresler atlanir; en cok 2 kisa cumle (~30 kelime)
   const t = speakable(text);
-  const cut = voiceCut(t);
+  const cut = voiceCut(t, voiceLimits(lengthMode));
   // Iki cumle (ya da kelime siniri) dolduysa ya da cevap bittiyse hemen; yoksa ilk tam cumle beklenir
   if (done || cut.more) return cut.say || null;
   return firstSentenceOld(t);
@@ -40,7 +44,7 @@ function firstSentenceOld(t) {
     const next = t.slice(end).match(/^\s*[^.!?…]+[.!?…](?=\s|$)/);
     if (next && s.length + next[0].length <= SPOKEN_MAX) s += next[0];
   }
-  return voiceCut(s).say;
+  return voiceCut(s, voiceLimits(lengthMode)).say;
 }
 
 export function initBridge({ $, api, log, speak, refreshPanels: refreshOuter }) {

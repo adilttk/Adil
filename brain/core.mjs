@@ -16,7 +16,7 @@ import { devices, deviceFromRequest, pairDevice, removeDevice, setActive, queueP
 import { getPrefs, savePrefs } from './prefs.mjs';
 import { BridgeError, bridgeSettings, saveBridgeSettings, bridgeStatus, startBridge, bridgePart, bridgeRead, cancelBridge, newTopic, helloInfo, bridgeIntent, createApproval, approvalStatus, decideApproval, answerApproval, pendingApprovals, effectiveMode } from './bridge.mjs';
 import { KbError, getPending, setPending, kbContext, kbStatus, kbSettings, saveKbSettings, addItem, updateItem, addDoc, updateDoc, removeEntry, clearKb, exportKb, loadKb, docText } from './knowledge.mjs';
-import { voiceCut, speakable, DETAIL_RE } from './voicecut.mjs';
+import { voiceCut, voiceLimits, speakable, DETAIL_RE, DEFAULT_ANSWER_LENGTH } from './voicecut.mjs';
 import { fastReply } from './fastpath.mjs';
 import { browserIntent, browserHello, saveBrowserResult, browserState, browserShot, browserContext, nowSay } from './tarayici.mjs';
 
@@ -37,13 +37,13 @@ const HALLUCINATIONS = [
   /^\s*(te[şs]ekk[üu]rler|te[şs]ekk[üu]r ederim)[.!]?\s*$/i,
 ];
 
-const SYSTEM_PROMPT = `Sen Nerv'sin: Adil'in (Ahmet Adil Tetik) kişisel sesli yardımcısısın.
+const SYSTEM_PROMPT_BASE = `Sen Nerv'sin: Adil'in (Ahmet Adil Tetik) kişisel sesli yardımcısısın.
 
 Kurallar:
 - Cevapların sesli okunacak. Düz, konuşma diliyle Türkçe yaz. Liste, madde işareti, başlık, emoji, yıldız ve kod kullanma.
 - Bir insan gibi konuş: sıcak, doğal, akıcı; Adil'i iyi tanıyan zeki bir yardımcı gibi. Robot gibi kalıp cümle, boş onay ("tabii", "harika soru", "elbette yardımcı olurum"), selamlama ve soruyu tekrar etme yok. Doğrudan konuya gir.
 - Cevap vermeden önce gerçekten düşün: soruyu anla, gerekiyorsa seçenekleri karşılaştır, hesapla, artısını eksisini tart ve bir sonuca var. Sesli kısımda düşünme sürecini değil, vardığın sonucu söyle; gerekiyorsa tek cümlelik gerekçesini ekle ("çünkü ..."). Ezberden genel laf etme, Adil'in durumuna özgü cevap ver.
-- Kısa tut: sesli kısım en çok iki kısa cümle (yaklaşık 25-30 kelime); karar ya da hesap gerekiyorsa sonuç + tek cümle gerekçe. "Ayrıntı panelde" gibi bir şey söyleme. Adil "detay ver", "anlat" ya da "uzun anlat" derse uzat.
+{{UZUNLUK}}
 - Adil fikrini, kararını ya da önerini sorarsa net bir görüş söyle, kaçamak cevap verme. Sorulmadıkça öneri, uyarı ve soru ekleme.
 - İsmiyle hitap etme; gerekmedikçe "Adil" deme.
 - Bilmediğin ya da yapamadığın şeyi tek cümleyle söyle, uydurma.
@@ -78,6 +78,20 @@ Kurallar:
 - Projeler ve Drive raporları (Nerv-Beyin): Adil'in Claude projeleri durumlarını Google Drive'daki Nerv-Beyin klasörüne yazar; kısa özetleri aşağıda "Adil'in projeleri" bölümünde verilir, basit sorulara oradan cevap ver. Adil projelerde ne değiştiğini sorarsa ("projelerde ne değişti", "raporlarda yeni ne var") yalnızca [[DRIVE is=degisenler]] yaz. Tüm projelerin durumunu sorarsa ("projelerde ne var", "projeler ne durumda") yalnızca [[DRIVE is=projeler]] yaz. Bir projede ondan ne beklendiğini sorarsa yalnızca [[DRIVE is=bekleyen proje="<proje adı>"]] yaz (proje söylemezse proje kısmını yazma). Bir projenin raporunu ayrıntılı okumanı isterse yalnızca [[DRIVE is=oku proje="<proje adı>"]] yaz. Bu durumlarda başka bir şey yazma; cevabı sistem okur.
   Görev iletme: Adil bir projeye iş iletmeni isterse ("şunu X projesine ilet", "X projesine görev ver: ...") yalnızca [[GOREV proje="<proje adı>" baslik="<3-6 kelimelik kısa başlık>" istek="<Adil'in isteği, mümkün olduğunca kendi sözleriyle; içinde çift tırnak kullanma>"]] yaz. Teyidi sistem söyler; proje belirsizse sistem sorar. Şifre, anahtar, kart ya da kimlik bilgisi görev metnine yazılmaz; istenirse yazamayacağını söyle.
 - "Son duyduklarım" bölümü Adil'in sana seslenmeden söyledikleridir. Bunları yalnızca bağlam olarak kullan, kendiliğinden yorumlama.`;
+
+// Cevap uzunlugu kipi (Ayarlar > Cevap uzunlugu). Varsayilan "tam": Adil sorusunun tam cevabini duymak istiyor.
+const LENGTH_RULES = {
+  tam: '- Tam cevap ver ve yarım bırakma: soruyu gerçekten cevapla, bir insanın sesli anlatacağı gibi akıcı ve bağlantılı konuş. Basit soruya bir iki cümle yeter; açıklama, karşılaştırma, tarif ya da anlatım isteyen soruda gerektiği kadar konuş (çoğunlukla 3-8 cümle, en çok yaklaşık 150 kelime). Dolgu, tekrar ve özet cümlesi ekleme. "Ayrıntı panelde" gibi bir şey söyleme. Adil "detay ver" ya da "uzun anlat" derse daha da uzat.',
+  kisa: '- Kısa tut: sesli kısım en çok iki kısa cümle (yaklaşık 25-30 kelime); karar ya da hesap gerekiyorsa sonuç + tek cümle gerekçe. "Ayrıntı panelde" gibi bir şey söyleme. Adil "detay ver", "anlat" ya da "uzun anlat" derse uzat.',
+};
+/** Adil'in sectigi cevap uzunlugu (tercihlerden; yoksa "tam"). */
+export async function answerLength(store) {
+  try { return (await getPrefs(store)).prefs.answerLength || DEFAULT_ANSWER_LENGTH; } catch { return DEFAULT_ANSWER_LENGTH; }
+}
+/** Kurallar, secili cevap uzunluguna gore. */
+export function systemPrompt(mode = DEFAULT_ANSWER_LENGTH) {
+  return SYSTEM_PROMPT_BASE.replace('{{UZUNLUK}}', LENGTH_RULES[mode] || LENGTH_RULES[DEFAULT_ANSWER_LENGTH]);
+}
 
 const ACTION_RE = /\[\[\s*(AC|AÇ|KAPAT|PC|PANEL|ARASTIR|ARAŞTIR|NOT|DRIVE|GOREV|GÖREV|HATIRLA_SOR|HATIRLA|UNUT|URUN_TASLAK|URUN_GONDER|ÜRÜN_TASLAK|ÜRÜN_GÖNDER)\b([^\]]*)\]\]/giu;
 const PLACES = new Set(['tam', 'sol', 'sag', 'ust', 'alt', 'sol-ust', 'sag-ust', 'sol-alt', 'sag-alt']);
@@ -877,6 +891,8 @@ async function converse(store, config, text, memory, screens = 1, { followUp = f
   let firstAt = 0;
   // "Nerv"siz devam cumlelerinde akis yok: once [[SESSIZ]] olup olmadigi bilinmeli
   const stream = onSentence && !followUp ? sentenceStream((s) => { if (!firstAt) firstAt = Date.now(); onSentence(s); }) : null;
+  const lengthMode = await answerLength(store);
+  const SYSTEM_PROMPT = systemPrompt(lengthMode);
   const stable = `${SYSTEM_PROMPT}${kb.core ? `\n\n${kb.core}` : ''}`;
   // Ucretsiz modele (Groq) Adil'in kisisel bilgileri varsayilan olarak gitmez; yalnizca kurallar
   // (ad ve hitap onlarin icinde). Ayarlar'da "ucretsiz modele de gonder" acilirsa bilgi tabani da gider.
@@ -1010,8 +1026,8 @@ async function lastMore(store, history) {
   if (job?.text && job.at >= lastAt - 5000) full = job.result || job.text;
   else if (bl && bl.at >= lastAt) full = bl.a;
   full = full.replace(/\[\[[^\]]*\]\]|\([^)]*gönderildi[^)]*\)/g, '').trim();
-  const { more } = voiceCut(speakable(full));
-  return more ? more.slice(0, 1500) : '';
+  const { more } = voiceCut(speakable(full), voiceLimits(await answerLength(store)));
+  return more ? more.slice(0, 3000) : '';
 }
 
 /** Kopru sorusunu yardimciya iletir. Yeni oturumda (istenirse) hafiza ozeti de eklenir. */

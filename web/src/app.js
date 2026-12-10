@@ -12,10 +12,10 @@ import { isOwnVoice, bargeTracker, isLowRumble, endSilenceMs, splitTracker, trim
 import { initPanels, slotFrom, TYPES } from './panels.js';
 import { createMouth, splitSentences } from './voice.js';
 import { initTrendyol } from './trendyol-ui.js';
-import { initBridge } from './bridge-ui.js';
+import { initBridge, setBridgeLength } from './bridge-ui.js';
 import { friendlyError, bootError } from './ux.js';
 import { applyTheme, themeCards, createPrefs, initSettingsSearch, startStateLine, showVersion, showHelperUpdate, runOnboarding } from './shell.js';
-import { voiceLimiter, DETAIL_RE } from '../../brain/voicecut.mjs';
+import { voiceLimiter, voiceLimits, DETAIL_RE, ANSWER_LENGTHS, DEFAULT_ANSWER_LENGTH } from '../../brain/voicecut.mjs';
 import { forVoice } from '../../brain/sesli.mjs';
 import { initNotify } from './notify-ui.js';
 import { createMicGuard } from './mic-guard.js';
@@ -58,6 +58,7 @@ const state = {
   threshold: Number(store.get('threshold')) || DEFAULT_THRESHOLD,
   journal: store.get('journal') !== '0',
   bargeIn: store.get('bargeIn') !== '0', // Adil konusunca Nerv sussun
+  answerLength: ANSWER_LENGTHS.includes(store.get('answerLength')) ? store.get('answerLength') : DEFAULT_ANSWER_LENGTH, // tam | kisa
   lvl: 0,
   bargeLevel: store.get('bargeLevel') || 'orta', // kesme hassasiyeti: dusuk | orta | yuksek
   endPace: END_SILENCE[store.get('endPace')] ? store.get('endPace') : 'normal', // konusma bitisi: fast | normal | patient
@@ -678,8 +679,8 @@ async function sendToBrain(audio, { spk = false } = {}) {
   let heardEv = null;
   let logged = false;
   let thinkTimer = null;
-  // Sesli cevap en cok 2 kisa cumle (~30 kelime); fazlasi yazili kalir, "detay ver" denince okunur
-  let limit = voiceLimiter();
+  // Sesli cevap siniri Ayarlar'daki "Cevap uzunlugu"na gore: tam (varsayilan) ya da kisa; "detay ver" ya da "devam et" denince kalan okunur
+  let limit = voiceLimiter(voiceLimits(state.answerLength));
   const rawSay = (text) => {
     if (!talk) {
       talk = startTalk({ onFirstAudio: () => { const now = performance.now(); lap.audio = now - (lap.firstAt || t0); lap.voice = now - lap.end; showLap(lap); } });
@@ -1375,6 +1376,10 @@ $('set-rate').addEventListener('input', (e) => {
   prefs.set('rate', rate);
   $('set-rate-val').textContent = `${rate.toFixed(2)}×`;
 });
+if ($('set-answer-length')) {
+  $('set-answer-length').value = state.answerLength;
+  $('set-answer-length').addEventListener('change', (e) => prefs.set('answerLength', e.target.value));
+}
 $('set-tts-save').addEventListener('click', async () => {
   try { await saveTts(); await showTts('Kaydedildi.'); } catch (err) { $('set-tts-info').textContent = err.message; }
 });
@@ -1874,6 +1879,7 @@ function applyPref(key, v) {
   else if (key === 'tone') { state.tone = !!v; store.set('tone', b(v)); }
   else if (key === 'hideEmpty') { document.body.classList.toggle('hide-empty', !!v); store.set('hideEmpty', b(v)); }
   else if (key === 'rate') { store.set('rate', String(v)); mouth.configure({ rate: v }); }
+  else if (key === 'answerLength') { state.answerLength = v; store.set('answerLength', v); if ($('set-answer-length')) $('set-answer-length').value = v; setBridgeLength(v); }
 }
 const prefs = createPrefs({ api, apply: applyPref });
 const search = initSettingsSearch($);

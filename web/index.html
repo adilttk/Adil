@@ -233,11 +233,12 @@
     <section class="sec" id="sec-voice" aria-label="Nerv'in sesi">
       <h3>Nerv'in sesi</h3>
     <div class="col">
-      <span>Nerv'in sesi<small>Doğal, insan gibi ses için Azure ya da Google anahtarı gir (adımlar: nerv klasöründe SES-KURULUM.md). Anahtar yalnızca Nerv sunucusunda saklanır, burada bir daha gösterilmez. Kota dolarsa ya da hata olursa Nerv kendiliğinden cihaz sesine geçer. Anahtar yoksa cihazın en doğal Türkçe sesi kullanılır; iPhone'da daha iyisi için: Ayarlar › Erişilebilirlik › Seslendirilen İçerik › Sesler › Türkçe › "Gelişmiş" sesi indir. Hiç duymuyorsan sessiz tuşunu kapat. <b id="set-tts-info"></b></small></span>
-      <label>Kaynak<select id="set-tts-provider"><option value="cihaz">Cihaz sesi (ücretsiz)</option><option value="azure">Microsoft Azure (doğal ses)</option><option value="google">Google Cloud (doğal ses)</option></select></label>
+      <span>Nerv'in sesi<small>Doğal, insan gibi ses için Azure, Google, ElevenLabs ya da OpenAI anahtarı gir (adımlar: nerv klasöründe SES-KURULUM.md). Anahtar yalnızca Nerv sunucusunda saklanır, burada bir daha gösterilmez. Kota dolarsa ya da hata olursa Nerv kendiliğinden cihaz sesine geçer. Anahtar yoksa cihazın en doğal Türkçe sesi kullanılır; iPhone'da daha iyisi için: Ayarlar › Erişilebilirlik › Seslendirilen İçerik › Sesler › Türkçe › "Gelişmiş" sesi indir. Hiç duymuyorsan sessiz tuşunu kapat. <b id="set-tts-info"></b></small></span>
+      <label>Kaynak<select id="set-tts-provider"><option value="cihaz">Cihaz sesi (ücretsiz)</option><option value="azure">Microsoft Azure (doğal ses)</option><option value="google">Google Cloud (doğal ses)</option><option value="elevenlabs">ElevenLabs (en insansı ses)</option><option value="openai">OpenAI / ChatGPT sesi</option></select></label>
       <label id="set-tts-key-wrap">Anahtar<input id="set-tts-key" type="password" autocomplete="off" placeholder="Kayıtlıysa boş bırak"></label>
       <label id="set-tts-region-wrap">Bölge (Azure kaynağının bölgesi)<input id="set-tts-region" type="text" autocomplete="off" spellcheck="false" placeholder="westeurope"></label>
       <label>Ses<select id="set-tts-voice"></select></label>
+      <label>Cevap uzunluğu<select id="set-answer-length"><option value="tam">Tam: soruyu eksiksiz cevaplar (önerilen)</option><option value="kisa">Kısa: en çok iki cümle</option></select></label>
       <label>Hız <b id="set-rate-val"></b><input id="set-rate" type="range" min="0.8" max="1.4" step="0.05"></label>
       <button id="set-tts-save">Kaydet</button>
       <button id="set-voice-test" class="primary">Dinle</button>

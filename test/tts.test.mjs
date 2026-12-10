@@ -99,3 +99,49 @@ test('google: api anahtari basligi ve base64 ses', async () => {
   assert.equal(calls[0].init.headers['x-goog-api-key'], 'g-anahtar');
   assert.deepEqual(JSON.parse(calls[0].init.body).voice, { languageCode: 'tr-TR', name: 'tr-TR-Chirp3-HD-Charon' });
 });
+
+test('elevenlabs ve openai: dogru istek, hata mesajlari, anahtar geri donmez', async () => {
+  const calls = [];
+  setTtsFetch(async (url, init) => {
+    calls.push({ url: String(url), init });
+    if (String(url).includes('elevenlabs')) {
+      if (init.headers['xi-api-key'] !== 'el-anahtar') return Response.json({ detail: { status: 'invalid_api_key' } }, { status: 401 });
+      if (JSON.parse(init.body).text.includes('kota')) return Response.json({ detail: { status: 'quota_exceeded' } }, { status: 401 });
+      return new Response(new Uint8Array([0xff, 0xfb, 9]), { status: 200 });
+    }
+    if (init.headers.authorization !== 'Bearer sk-test') return Response.json({ error: { code: 'invalid_api_key' } }, { status: 401 });
+    return new Response(new Uint8Array([0xff, 0xfb, 7]), { status: 200 });
+  });
+  const store = makeStore();
+  let r = await call(store, '/api/tts/settings', { provider: 'elevenlabs', key: 'el-anahtar', voice: 'JBFqnCBsd6RMkjVDRZzb' });
+  let st = await r.json();
+  assert.equal(st.provider, 'elevenlabs');
+  assert.equal(st.voice, 'JBFqnCBsd6RMkjVDRZzb');
+  assert.ok(!JSON.stringify(st).includes('el-anahtar'), 'anahtar sayfaya donmez');
+  r = await call(store, '/api/tts', { text: 'Merhaba Adil' });
+  assert.equal(r.status, 200);
+  const el = calls.at(-1);
+  assert.match(el.url, /api\.elevenlabs\.io\/v1\/text-to-speech\/JBFqnCBsd6RMkjVDRZzb/);
+  const body = JSON.parse(el.init.body);
+  assert.equal(body.language_code, 'tr');
+  assert.equal(body.model_id, 'eleven_flash_v2_5');
+  r = await call(store, '/api/tts', { text: 'Bu kota denemesi' });
+  assert.ok(r.status >= 400);
+  st = await (await call(store, '/api/tts')).json();
+  assert.match(st.lastError, /ElevenLabs bu ayın ücretsiz kredisi bitti/);
+
+  r = await call(store, '/api/tts/settings', { provider: 'openai', key: 'sk-test', voice: 'marin' });
+  st = await r.json();
+  assert.equal(st.provider, 'openai');
+  assert.equal(st.hasKey, true);
+  assert.equal(st.providers.openai.paid, true);
+  r = await call(store, '/api/tts', { text: 'Selam' });
+  assert.equal(r.status, 200);
+  const oa = calls.at(-1);
+  assert.equal(oa.url, 'https://api.openai.com/v1/audio/speech');
+  const ob = JSON.parse(oa.init.body);
+  assert.equal(ob.voice, 'marin');
+  assert.equal(ob.input, 'Selam');
+  assert.match(ob.instructions, /Türkçe/);
+  setTtsFetch((...a) => fetch(...a));
+});

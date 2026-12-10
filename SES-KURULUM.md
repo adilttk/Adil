@@ -3,7 +3,7 @@
 **Anahtarsız en kolay yol:** Windows'ta Nerv'i **Microsoft Edge** ile aç. Edge'in "Online (Natural)" Türkçe sesleri
 ücretsizdir ve Nerv onları kendiliğinden seçer (Chrome'da bu sesler yok). iPhone için en altta "Anahtar yoksa" bölümüne bak.
 
-Daha da doğal, her cihazda aynı ses için iki seçenek var.
+Daha da doğal, her cihazda aynı ses için dört seçenek var: Azure (önerilen, ücretsiz katman kalıcı), ElevenLabs (en insansı, kartsız ücretsiz deneme), OpenAI (ücretli, ucuz) ve Google.
 İkisinde de **anahtar yalnızca Nerv'in Ayarlar ekranına** yazılır; sohbete, e-postaya yazma.
 
 | | Microsoft Azure (önerilen) | Google Cloud |
@@ -33,6 +33,27 @@ Aynı cümle (ör. "Not ettim.") bir kez üretilir, sonra önbellekten çalını
 
 "Son hata: Azure anahtarı ya da bölgesi yanlış" yazarsa 4. adımdaki anahtarı ve bölgeyi kontrol et.
 Anahtarı yalnızca Nerv Ayarlar'a yaz; sohbete, e-postaya yazma.
+
+## C) ElevenLabs (en insansı ses, kartsız ücretsiz deneme)
+
+Ücretsiz plan ayda yaklaşık 20.000 karakter okur (aşağı yukarı 20 dakika konuşma). Kart istemez.
+Biterse Nerv kendiliğinden cihaz sesine (ya da yeniden Azure'a geçersen Azure'a) döner, para çekmez.
+
+1. **elevenlabs.io** → **Sign up** (Google hesabınla girebilirsin).
+2. Sol altta profil → **API Keys** (ya da **Developers › API Keys**) → **Create API key**.
+   - Ad: `nerv` · İzinler: **Text to Speech** açık olsun (diğerleri kapalı kalabilir) → **Create** → anahtarı kopyala.
+3. Nerv → **Ayarlar › Nerv'in sesi** → Kaynak: **ElevenLabs** → anahtarı yapıştır → Ses: **Brian** ya da **George** (erkek), **Sarah** (kadın) → **Dinle**.
+
+"Sunucudan gelen isteği engelledi" yazarsa ElevenLabs ücretsiz hesabı Cloudflare'dan gelen isteği kabul etmiyor demektir; Azure'u kullan.
+
+## D) OpenAI (ChatGPT'nin sesleri, ücretli ama ucuz)
+
+Ücretsiz kota yok. Nerv ayda en çok 300.000 karakter okutur (~5 dolar), sonra cihaz sesine döner.
+Aynı anahtar ileride ChatGPT'yi Nerv'e bağlarken de kullanılacak.
+
+1. **platform.openai.com** → giriş yap → **Settings › Billing** → en az 5 dolar yükle (ChatGPT Plus aboneliği API'yi kapsamaz).
+2. **API keys** → **Create new secret key** → Ad: `nerv` → anahtarı kopyala (`sk-` ile başlar).
+3. Nerv → **Ayarlar › Nerv'in sesi** → Kaynak: **OpenAI** → anahtarı yapıştır → Ses: **Cedar** (erkek) ya da **Marin** (kadın) → **Dinle**.
 
 ## B) Google Cloud Text-to-Speech
 

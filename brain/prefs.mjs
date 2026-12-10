@@ -12,6 +12,7 @@ export const PREF_SCHEMA = {
   tone: 'bool',
   hideEmpty: 'bool',
   rate: 'rate',
+  answerLength: ['tam', 'kisa'],
 };
 
 export function cleanPrefs(input) {

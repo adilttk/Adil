@@ -2,7 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { pbkdf2Sync } from 'node:crypto';
 import { handle } from '../brain/core.mjs';
-import { voiceCut, voiceLimiter, speakable, DETAIL_RE } from '../brain/voicecut.mjs';
+import { voiceCut, voiceLimiter, voiceLimits, speakable, DETAIL_RE } from '../brain/voicecut.mjs';
+import { systemPrompt } from '../brain/core.mjs';
 import { bargeTracker } from '../web/src/turns.js';
 
 function setup() {
@@ -58,10 +59,11 @@ test('kulaklik modu yaklasik 0,4 sn konusmada keser', () => {
   assert.ok(!f2, 'dusuk hassasiyet 400 ms de kesmez');
 });
 
-test('"detay ver" son cevabin okunmayan kismini modelsiz okur', async () => {
+test('"detay ver" son cevabin okunmayan kismini modelsiz okur (kisa kip)', async () => {
   const s = setup();
   const g = fakeGroq('Bugün hava güneşli. Akşama doğru rüzgâr artacak. Yarın yağmur bekleniyor ve sıcaklık düşecek.');
   try {
+    await s.j('/api/prefs', { method: 'POST', body: { answerLength: 'kisa' } });
     await s.j('/api/chat', { method: 'POST', body: { text: 'Nerv hava nasıl' } });
     const n = g.calls.length;
     const r = await s.j('/api/chat', { method: 'POST', body: { text: 'Nerv detay ver' } });
@@ -108,6 +110,47 @@ test('kopru modu: is modundaki bagli makinede kendiliginden acik; yerel komutlar
     const off = await s.j('/api/chat', { method: 'POST', body: { text: 'Nerv bugün ne yapsam' } });
     assert.equal(off.reply, 'Normal beyinden cevap.');
     assert.match(off.notice, /bağlı değil/);
+  } finally {
+    g.restore();
+  }
+});
+
+test('tam kip (varsayilan): cevabin tamami okunur, kisa kip iki cumlede keser', () => {
+  const answer = 'Bitcoin bir dijital para birimidir. Merkezi bir bankaya bağlı değildir. İşlemler blok zinciri denen ortak bir defterde tutulur. Madenciler bu defteri bilgisayar gücüyle doğrular. Toplam arz yirmi bir milyonla sınırlıdır. Bu yüzden bazıları onu dijital altın olarak görür.';
+  assert.deepEqual(voiceCut(answer, voiceLimits('tam')), { say: answer, more: '' });
+  assert.deepEqual(voiceCut(answer, voiceLimits()), { say: answer, more: '' }, 'bilinmeyen kip tam sayilir');
+  assert.equal(voiceCut(answer, voiceLimits('kisa')).say, 'Bitcoin bir dijital para birimidir. Merkezi bir bankaya bağlı değildir.');
+  // Akis: cumleler tek tek gelse de tamami okunur
+  const lim = voiceLimiter(voiceLimits('tam'));
+  const said = answer.split(/(?<=\.)\s+/).map((x) => lim.add(x)).join(' ');
+  assert.equal(said, answer);
+  assert.equal(lim.full, false);
+  // Cok uzun metin (~1,5 dakikadan fazla) yine durur; gerisi "devam et" ile
+  const huge = Array.from({ length: 40 }, (_, i) => `Bu ${i + 1}. cümle biraz uzunca bir açıklama içeriyor.`).join(' ');
+  const cut = voiceCut(huge, voiceLimits('tam'));
+  assert.ok(cut.more.length > 0);
+  assert.ok(cut.say.split(/\s+/).length <= 220);
+  assert.ok(DETAIL_RE.test('Nerv devam et'));
+});
+
+test('kurallar cevap uzunluguna gore degisir', () => {
+  assert.match(systemPrompt('tam'), /Tam cevap ver/);
+  assert.doesNotMatch(systemPrompt('tam'), /en çok iki kısa cümle/);
+  assert.match(systemPrompt('kisa'), /en çok iki kısa cümle/);
+  assert.doesNotMatch(systemPrompt(), /\{\{UZUNLUK\}\}/);
+});
+
+test('tam kipte uzun cevap kesilmeden doner ve tercih kaydedilir', async () => {
+  const s = setup();
+  const long = 'Birinci cümle burada. İkinci cümle de var. Üçüncü cümle geliyor. Dördüncü cümle son.';
+  const g = fakeGroq(long);
+  try {
+    const r = await s.j('/api/chat', { method: 'POST', body: { text: 'Nerv bana anlat' } });
+    assert.equal(r.reply, long);
+    const p = await s.j('/api/prefs', { method: 'POST', body: { answerLength: 'kisa' } });
+    assert.equal(p.prefs.answerLength, 'kisa');
+    const bad = await s.j('/api/prefs', { method: 'POST', body: { answerLength: 'upuzun' } });
+    assert.equal(bad.prefs.answerLength, 'kisa', 'gecersiz deger yok sayilir');
   } finally {
     g.restore();
   }

@@ -339,9 +339,10 @@ test('birden cok makine: komutlar Ayarlar\'da secilen etkin makineye gider', asy
   assert.equal(st.active, st.devices[0].id);
 });
 
-import { firstSpoken } from '../web/src/bridge-ui.js';
+import { firstSpoken, setBridgeLength } from '../web/src/bridge-ui.js';
 
 test('sesli okunacak ilk cumle', () => {
+  setBridgeLength('kisa');
   assert.equal(firstSpoken('Klasörde üç dosya var: README, notlar ve'), null, 'cumle bitmeden okunmaz');
   assert.equal(firstSpoken('Klasörde üç dosya var. Birincisi README.'), 'Klasörde üç dosya var. Birincisi README.');
   assert.equal(firstSpoken('Evet. Klasörde README.md dosyası var ve proje kurulumunu anlatıyor. Ayrıca...'), 'Evet. Klasörde README.md dosyası var ve proje kurulumunu anlatıyor.');

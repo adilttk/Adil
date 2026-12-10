@@ -1,5 +1,18 @@
 # Değişiklikler
 
+## 1.4.0 — Nerv cevabın tamamını sesli söylüyor; ElevenLabs ve OpenAI sesleri
+- **Neden:** Sesli cevap kuralla en çok 2 kısa cümlede (~30 kelime) kesiliyordu; model de "en çok iki cümle" kuralıyla yazıyordu. Adil "Nerv her şeyi tam cevaplamıyor" dedi.
+- **Cevap uzunluğu ayarı** (Ayarlar › Nerv'in sesi), cihazlar arasında eşitlenir:
+  - **Tam (varsayılan):** model soruyu eksiksiz, konuşur gibi cevaplar (basit soruda 1-2 cümle, anlatım isteyen soruda gerektiği kadar, en çok ~150 kelime). Sayfa cevabın tamamını okur. Yalnız ~220 kelimeyi (yaklaşık 1,5 dk) aşan metinde durur; "devam et" ya da "detay ver" deyince kalanı okur.
+  - **Kısa:** eski davranış, en çok iki cümle.
+  - Claude köprüsünün cevabı da aynı ayara uyar (kod, yol ve liste yine okunmaz).
+  - Nerv konuşurken Adil konuşursa yine susar (kesme ayarı değişmedi).
+- **"Nerv devam et"** de kalan kısmı okutuyor.
+- **Yeni doğal ses kaynakları:**
+  - **ElevenLabs** (en insansı ses): ücretsiz planda ayda ~20.000 karakter (Flash modeli, ~20 dk). Kredi bitince Nerv kendiliğinden cihaz sesine döner. Starter planı ilk ay 1 dolar.
+  - **OpenAI** (gpt-4o-mini-tts; ChatGPT'nin ses ailesi): ücretli, ayda 300.000 karakterlik harcama sınırı (~5 dolar) konuldu. Aynı OpenAI anahtarı ileride ChatGPT beyni için de kullanılacak.
+  - Ses sağlayıcıları tek tabloda (`brain/tts.mjs` › `PROVIDERS` + `SYNTH`); yeni sağlayıcı eklemek bir kayıt + bir fonksiyon.
+
 ## 1.3.2 — Eski yardımcılar yeniden güncellenebiliyor
 - **Neden:** Yardımcı 1.0–1.3.1'in güncelleyicisi, sitedeki listede tanımadığı bir dosya adı görünce güncellemeyi tümden reddediyordu. 1.2.2'de listeye `servis.bat` eklendi; o günden beri 1.2.1 ve öncesi hiç güncellenemiyordu. Ayarlar'daki hata buydu: "Listede bilinmeyen dosya var: servis.bat".
 - **Düzeltme:** `/yardimci/manifest.json` artık yalnızca 1.0'dan beri herkesin tanıdığı 8 dosyayı içeriyor. Kalanlar (`gelistir.mjs`, `servis.bat`) `/yardimci/manifest-2.json`'da; yeni yardımcı bunları açılışta kendisi alıyor.

@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { createMicGuard, micHealth, backoffMs, FRAME_STALE_MS } from '../web/src/mic-guard.js';
-import { firstSpoken } from '../web/src/bridge-ui.js';
+import { firstSpoken, setBridgeLength } from '../web/src/bridge-ui.js';
 
 const live = { readyState: 'live', enabled: true, muted: false };
 
@@ -107,6 +107,7 @@ test('uygulama: ekran yalan soylemez, eski start() cagrisinin yerine bekci, ses 
 });
 
 test('kopru cevabinin sesli kismi en cok 2 kisa cumle; yol, kod, liste okunmaz', () => {
+  setBridgeLength('kisa');
   const long = [
     'Kontrol ettim, mağaza bağlantısı şu an çalışıyor.',
     'Son yarım saatte üç yeni sipariş gelmiş.',
@@ -121,4 +122,9 @@ test('kopru cevabinin sesli kismi en cok 2 kisa cumle; yol, kod, liste okunmaz',
   assert.ok(s.split(/\s+/).length <= 30);
   const one = firstSpoken(`${'çok uzun bir cümle '.repeat(30)}.`, true);
   assert.ok(one.split(/\s+/).length <= 31 && one.endsWith('…'));
+  // Tam kip (varsayilan): yol, kod ve liste yine okunmaz ama cevabin tamami okunur
+  setBridgeLength('tam');
+  const full = firstSpoken(long, true);
+  assert.match(full, /^Kontrol ettim.*sipariş gelmiş\. .*Başka bir şey istersen söyle/);
+  assert.doesNotMatch(full, /Users|console|madde/);
 });
