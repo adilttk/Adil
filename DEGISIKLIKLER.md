@@ -1,5 +1,12 @@
 # Değişiklikler
 
+## 1.2.3 — Yardımcıda tek kopya
+- Aynı kullanıcı ve kurulum klasöründe ikinci bir yardımcı başlarsa günlüğe "zaten-calisiyor" yazar ve kod 4 ile çıkar.
+  - Kilit, Windows'ta adlandırılmış kanaldır (named pipe). Süreç çökse de kendiliğinden bırakılır.
+  - Kendini güncellerken eski süreç kilidi bırakır; yenisi 8 sn'ye kadar bekleyerek kilidi alır.
+- `servis.bat` "zaten çalışıyor" çıkışını tekrar denemez; görev başarıyla biter.
+- `sunucu-gorev-kur` yardımcıyı başlatan başka bir zamanlanmış görev (ör. "Nerv Kopru") görürse uyarır ve onay ister.
+
 ## 1.2.2 — Yardımcı sunucuda oturum açmadan çalışır
 - **Claude Code bulunamadı hatası (görev bağlamı):** Yardımcı artık npm 2.1.x kurulumunu da bulur. Bu kurulumda `cli.js` yok; yalnızca `claude.cmd` ve paketin içinde `bin\claude.exe` var.
   - Kurulum betiği çalışmadıysa bin\claude.exe yalnızca yer tutucudur; o zaman platform paketindeki `claude.exe` kullanılır.

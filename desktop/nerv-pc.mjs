@@ -17,6 +17,8 @@
 // klavyeden yazi yazma, odeme ve sifre isleri.
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
+import net from 'node:net';
+import { createHash } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -25,7 +27,7 @@ import { applyUpdate } from './guncelle.mjs';
 import { createDev } from './gelistir.mjs';
 
 /** Yardimcinin surumu: Nerv Ayarlar'da gosterilir, yenisi varsa "Yardimciyi guncelle" cikar. */
-export const HELPER_VERSION = '1.2.2';
+export const HELPER_VERSION = '1.2.3';
 
 export const HOME_DIR = process.env.NERV_PC_DIR || path.join(process.env.LOCALAPPDATA || os.homedir(), 'NervPC');
 const CONFIG = path.join(HOME_DIR, 'config.json');
@@ -286,13 +288,58 @@ function run(p) {
   });
 }
 
+// --- Tek kopya kilidi ---------------------------------------------------------
+// Ayni kurulum klasorunde ikinci yardimci calismasin (ayni isi iki kez yapmasin). Windows'ta adlandirilmis kanal
+// (named pipe) kullanilir: surec olunce (cokse bile) isletim sistemi kanali kendiliginden birakir, takili kalmaz.
+// Kanal adi kurulum klasorunun ozetinden gelir; baska kullanici/klasor baska kanal kullanir.
+// Diger sistemlerde klasordeki bir soket dosyasi; ona baglanilamiyorsa (eski surec olmus) silinip yeniden alinir.
+export const ALREADY_RUNNING_CODE = 4;
+export function lockPath(dir = HOME_DIR, platform = process.platform) {
+  const id = createHash('sha256').update(path.resolve(dir).toLowerCase()).digest('hex').slice(0, 16);
+  return platform === 'win32' ? `\\\\.\\pipe\\nerv-pc-${id}` : path.join(dir, `.nerv-pc-${id}.sock`);
+}
+const listenOnce = (where) => new Promise((resolve, reject) => {
+  const srv = net.createServer((c) => c.end());
+  srv.once('error', reject);
+  srv.listen(where, () => { srv.off('error', reject); srv.unref(); resolve(srv); });
+});
+const isAlive = (where) => new Promise((resolve) => {
+  const c = net.connect(where);
+  c.once('connect', () => { c.destroy(); resolve(true); });
+  c.once('error', () => resolve(false));
+});
+/**
+ * Kilidi alir; baska kopya calisiyorsa null doner. waitMs boyunca tekrar dener:
+ * guncellemeden sonra eski surec kapanirken yenisi baslarsa kilide takilmasin.
+ */
+export async function acquireLock(dir = HOME_DIR, { waitMs = 0, platform = process.platform } = {}) {
+  const where = lockPath(dir, platform);
+  const until = Date.now() + waitMs;
+  for (;;) {
+    try {
+      return await listenOnce(where);
+    } catch (e) {
+      if (e.code !== 'EADDRINUSE') throw e;
+      // Soket dosyasi kalmis ama sahibi yok: eski surec olmus, dosyayi kaldir
+      if (platform !== 'win32' && !(await isAlive(where))) { try { fs.unlinkSync(where); } catch { /* */ } continue; }
+      if (Date.now() >= until) return null;
+      await new Promise((r) => setTimeout(r, 500));
+    }
+  }
+}
+export const releaseLock = (lock) => new Promise((resolve) => { if (!lock) return resolve(); lock.close(() => resolve()); });
+
 // servis.bat (sunucuda zamanlanmis gorev) altinda calisirken yeniden baslatmayi o yapar: cikis kodu 3
 export const SERVIS_RESTART_CODE = 3;
 export const underServis = (env = process.env) => env.NERV_PC_SERVIS === '1';
 
+let helperLock = null;
+
 /** Guncellemeden sonra yeni dosyalarla yeniden baslar (kucuk pencerede). Servis altinda yalniz cikar. */
 function restartSelf() {
   log({ olay: 'yeniden-basliyor', servis: underServis() });
+  // Kilit yeni surec baslamadan birakilir (yenisi ayrica birkac saniye bekleyerek dener)
+  if (helperLock) { helperLock.close(); helperLock = null; }
   if (underServis()) return;
   const bat = path.join(HOME_DIR, 'baslat.bat');
   if (process.platform === 'win32' && fs.existsSync(bat)) {
@@ -426,6 +473,13 @@ async function main(argv) {
   const dry = cmd === '--kuru';
   const cfg = readConfig();
   if (!cfg?.server || !cfg?.key) throw new Error('Önce eşleştir: node nerv-pc.mjs eslestir <nerv adresi> <cihaz anahtarı>');
+  helperLock = await acquireLock(HOME_DIR, { waitMs: 8000 });
+  if (!helperLock) {
+    log({ olay: 'zaten-calisiyor', mesaj: 'Bu klasörde başka bir yardımcı zaten çalışıyor; bu kopya kapandı.' });
+    console.log('Yardımcı bu bilgisayarda (bu klasörde) zaten çalışıyor; ikinci kopya açılmadı.');
+    process.exitCode = ALREADY_RUNNING_CODE;
+    return;
+  }
   try { fs.unlinkSync(STOP); } catch { /* yoksa sorun yok */ }
   process.title = 'Nerv PC Yardimcisi';
   const beyinDir = findBeyin(cfg);

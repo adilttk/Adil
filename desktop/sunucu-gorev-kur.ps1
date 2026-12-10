@@ -34,6 +34,14 @@ function Confirm-Step([string]$q) {
   $a = Read-Host "  $q (E/H)"
   return ($a -match '^\s*[EeYy]')
 }
+function Find-OtherHelperTasks($tasks, [string]$own) {
+  # Adinda Nerv gecen ya da eylemi yardimciyi (nerv-pc.mjs, NervPC klasoru, servis/baslat.bat) calistiran gorevler
+  return @($tasks | Where-Object {
+    $_ -and $_.TaskName -ne $own -and (
+      $_.TaskName -match 'Nerv' -or
+      @($_.Actions | Where-Object { "$($_.Execute) $($_.Arguments) $($_.WorkingDirectory)" -match 'nerv-pc|NervPC|servis\.bat|baslat\.bat' }).Count -gt 0)
+  })
+}
 function Test-Admin {
   $p = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())
   return $p.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
@@ -128,6 +136,16 @@ Write-Host "   4. Gorev icin '$account' kullanicisinin Windows sifresi sorulacak
 if (Test-Path $startupLnk) { Write-Host "   5. Bu kullanicinin Baslangic kisayolu ('Nerv PC') kapatilabilir; sorulacak." }
 if ((Get-CimInstance Win32_ComputerSystem).PartOfDomain) {
   Write-Warning 'Bu bilgisayar bir etki alanina (domain) bagli. Etki alani ilkesi kullanici haklarini belirliyorsa buradaki yerel degisiklik ezilebilir.'
+}
+# Yardimciyi baslatan baska bir zamanlanmis gorev var mi? (or. elle kurulmus "Nerv Kopru") Ikisi birden calismasin.
+$digerleri = @(Find-OtherHelperTasks @(Get-ScheduledTask -ErrorAction SilentlyContinue) $TaskName)
+if ($digerleri.Count) {
+  Write-Host ''
+  Write-Warning 'Bu bilgisayarda yardimciyi baslatiyor olabilecek baska zamanlanmis gorev(ler) var:'
+  foreach ($g in $digerleri) { Write-Host "     - $($g.TaskPath)$($g.TaskName)  ($($g.State))" }
+  Write-Host '  Ikisi birden kurulursa ayni yardimciyi iki gorev baslatir. Genelde bu betigi CALISTIRMAMAN gerekir;'
+  Write-Host '  once o gorevi Gorev Zamanlayici''dan kaldir ya da devre disi birak. (Yardimci 1.2.3+ ikinci kopyayi kendisi kapatir.)'
+  if (-not $Kuru -and -not (Confirm-Step 'Buna ragmen devam edilsin mi?')) { Write-Host '  Vazgecildi; hicbir sey degismedi.'; exit 0 }
 }
 if ($Kuru) { Write-Host ''; Write-Host '  Kuru calisma bitti; hicbir sey degismedi.'; exit 0 }
 if (-not (Confirm-Step 'Devam edilsin mi?')) { Write-Host '  Vazgecildi; hicbir sey degismedi.'; exit 0 }

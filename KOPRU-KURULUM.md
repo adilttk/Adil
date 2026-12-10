@@ -112,6 +112,10 @@ Sunucu için notlar:
 
 `kur.bat`'ın kısayolu yalnızca oturum açılınca çalışır. Sunucu yeniden başladığında oturum açmadan da çalışsın istersen `desktop\sunucu-gorev-kur.bat` dosyasını kullan. Masaüstü bilgisayarda buna gerek yok.
 
+> **Önce bak:** Bu makinede yardımcıyı başlatan başka bir zamanlanmış görev zaten varsa `sunucu-gorev-kur`'u **çalıştırma**. Örneğin Bulut sunucusunda elle kurulmuş **"Nerv Kopru"** görevi var. İki görev aynı yardımcıyı başlatır.
+> Betik kurmadan önce adında "Nerv" geçen ya da yardımcıyı (`nerv-pc.mjs`, `NervPC` klasörü) çalıştıran başka görevleri listeler, uyarır ve onay ister.
+> Yardımcı 1.2.3'ten itibaren aynı klasörde ikinci bir kopya açılırsa günlüğe "zaten-calisiyor" yazıp kendini kapatır. Yine de tek görev bırak.
+
 1. Yardımcıyı çalıştıracak kullanıcıyla (ör. yönetici olmayan `nerv`) bir kez oturum aç. `kur.bat`'ı onunla çalıştır ve eşleştir.
    Claude Code'u da bu kullanıcıyla kur, bir kez `claude` yazıp giriş yap.
 2. Yönetici hesabıyla `sunucu-gorev-kur.bat` dosyasına sağ tıkla › **Yönetici olarak çalıştır**. Kullanıcı adını sorar.
@@ -126,6 +130,7 @@ Sunucu için notlar:
 Notlar:
 - Güncellemeyi Nerv › Ayarlar › **Yardımcıyı güncelle** ile yap. `guncelle.bat` yardımcıyı görevin dışında, açık oturumda başlatır.
 - `durdur.bat` yardımcıyı ve görevi durdurur. Görev bir sonraki açılışta yine başlar.
+- **Tek kopya:** Aynı kullanıcı ve klasörde ikinci yardımcı başlarsa kendini kapatır; `servis.bat` bunu tekrar denemez. Kilit, Windows'un adlandırılmış kanalıdır; süreç çökünce kendiliğinden bırakılır.
 - **Claude bulunamazsa:** Yardımcı şu yerlere bakar:
   - `config.json`'daki `claudePath` (en önce);
   - PATH;
