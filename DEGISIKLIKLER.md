@@ -1,5 +1,8 @@
 # Değişiklikler
 
+## 1.4.1 — Ses listesi boş kalmıyor
+- Ayarlar › Nerv'in sesi'nde ElevenLabs (ya da başka bir kaynak) seçilince ses listesi boş kalıyorsa sayfa listeyi sunucudan bir kez daha istiyor; yine gelmezse nedenini yazıyor (eski sürüm açık kalmış ya da bağlantı yok). Önceden liste sessizce boş kalıyordu ve ayar kaydedilemiyordu.
+
 ## 1.4.0 — Nerv cevabın tamamını sesli söylüyor; ElevenLabs ve OpenAI sesleri
 - **Neden:** Sesli cevap kuralla en çok 2 kısa cümlede (~30 kelime) kesiliyordu; model de "en çok iki cümle" kuralıyla yazıyordu. Adil "Nerv her şeyi tam cevaplamıyor" dedi.
 - **Cevap uzunluğu ayarı** (Ayarlar › Nerv'in sesi), cihazlar arasında eşitlenir:

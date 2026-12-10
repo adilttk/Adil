@@ -1223,11 +1223,13 @@ mouth.configure({ rate: Number(store.get('rate')) || 1, deviceVoice: store.get('
 
 /** Sunucudaki dogal ses ayarini okur. */
 let ttsInfo = null;
+let ttsLoadError = '';
 async function loadTts() {
   try {
     ttsInfo = await api('/api/tts');
+    ttsLoadError = '';
     mouth.configure({ cloud: ttsInfo.provider !== 'cihaz' && ttsInfo.hasKey, voice: ttsInfo.voice });
-  } catch { /* cihaz sesi kalir */ }
+  } catch (err) { ttsLoadError = err?.message || 'bağlantı yok'; /* cihaz sesi kalir */ }
 }
 
 /** iPhone: mikrofon acikken de sesin hoparlorden cikmasi icin ses oturumunu ayarla. */
@@ -1341,7 +1343,25 @@ function fillVoices() {
     return;
   }
   const p = ttsInfo?.providers?.[prov];
-  for (const v of p?.voices || []) add(v.id, v.label);
+  if (!p) {
+    // Ses listesi sunucudan gelir; gelmediyse bir kez daha iste, yine yoksa nedenini yaz (sessizce bos kalmasin)
+    add('', 'Ses listesi yükleniyor…');
+    if (!fillVoices.retrying) {
+      fillVoices.retrying = true;
+      loadTts().then(() => {
+        fillVoices.retrying = false;
+        if ($('set-tts-provider').value !== prov) return;
+        if (ttsInfo?.providers?.[prov]) return fillVoices();
+        sel.replaceChildren();
+        add('', 'Ses listesi gelmedi');
+        $('set-tts-info').textContent = ttsInfo
+          ? 'Sunucu bu sağlayıcıyı tanımıyor; sayfayı tamamen kapatıp yeniden aç (eski sürüm açık kalmış olabilir).'
+          : `Ses listesi sunucudan alınamadı (${ttsLoadError || 'bağlantı yok'}). Sayfayı yenileyip tekrar dene.`;
+      });
+    }
+    return;
+  }
+  for (const v of p.voices) add(v.id, v.label);
   if (ttsInfo?.provider === prov) sel.value = ttsInfo.voice;
   $('set-tts-key').placeholder = ttsInfo?.provider === prov && ttsInfo.hasKey ? 'Kayıtlı (değiştirmek için yenisini yaz)' : 'Anahtarı yapıştır';
 }
