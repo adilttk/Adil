@@ -1,5 +1,17 @@
 # Değişiklikler
 
+## 1.2.5 — iPhone'da dinleme kendini onarır, köprü modunda doğru yönlendirme
+- **Dinleme sessizce ölmüyor.** Kök neden: mikrofon izi biterse (iOS ses çaldıktan, arka plandan dönünce ya da bir kesintiden sonra) eski bekçi yalnızca `vad.start()` çağırıyordu. Kullandığımız ses kütüphanesi (vad-web 0.0.31) "dinliyor" bayrağı hâlâ açıkken bu çağrıda hiçbir şey yapmıyor: yeni mikrofon istenmiyor, VAD bitmiş izden yalnızca sessizlik işliyor. Ekranda "Dinliyorum" yazmaya da devam ediyordu.
+  - Yeni **dinleme bekçisi** saniyede bir şunlara bakar: mikrofon izinin durumu (bitti/susturuldu), ses bağlamının durumu (askıda/kesintide), son ses karesinin zamanı. İz olaylarında, bağlam değişiminde ve sayfa öne geldiğinde de hemen bakar.
+  - Sorun bulursa önce ses bağlamını uyandırır. Yetmezse dinlemeyi durdurup mikrofonu yeniden alır.
+  - Art arda başarısız olursa 2 sn, 4 sn arayla dener; 3 denemeden sonra durur, sonsuz döngüye girmez.
+  - iOS dokunuş isterse büyük bir "🎙️ Dinlemeyi aç" düğmesi ve kısa neden gösterir. Bu durumda yuvarlağa dokunmak dinlemeyi durdurmaz, geri açar.
+  - Mikrofon gerçekte kapalıyken ekranda "Dinliyorum" yazmaz; "Mikrofon yeniden açılıyor (neden)…" yazar.
+  - Ayrıntılar bölümünde tanı satırı var: mikrofon izi, ses bağlamı, son ses karesinden beri geçen süre, bekçinin kaç kez yeniden kurduğu.
+- **Ses engellenince sağır kalma kısaldı.** iOS cihaz sesini başlatmazsa Nerv 15 sn'ye kadar beklemek yerine 3,5 sn'de bırakır, "Sesli oku" çubuğunu gösterir ve dinlemeye döner.
+- **Köprü modunda Nerv'in kendi işleri Nerv'de.** "Her söz komut" açıkken bile şunlar Claude'a gitmez: Trendyol (mağaza, sipariş, stok, soru, iade, kargo), saat ve tarih, hava, döviz ve altın, gündem, notlar, harcama, pencere komutları, hafıza. Bilgisayar ya da sunucu işi anlatan sözler (dosya, klasör, kod, sunucu, araştır…) ve belirsiz olanlar Claude'a gider. Karar ek bir model çağrısı yapmadan, kuralla verilir.
+- **"Mağaza bağlı mı, kontrol eder misin?"** Nerv Trendyol bağlantısını tek bir ucuz istekle gerçekten dener ve kısa cevap verir. Anahtar cevapta görünmez.
+
 ## 1.2.4 — Köprü oturumu, hata günlüğü, iPhone ekranı ve sesi
 - **Köprü, eski oturum bulunamayınca takılmaz.** Oturum kimliği artık oluştuğu makine, Windows kullanıcısı ve çalışma klasörünün kısa özetiyle saklanıyor. Bunlardan biri değiştiyse kimlik hiç kullanılmıyor.
   - `--resume` "oturum yok" ya da boş `error_during_execution` ile biterse kimlik silinir ve aynı soru yeni oturumla **yalnız bir kez** sorulur.

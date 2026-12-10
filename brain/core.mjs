@@ -827,6 +827,12 @@ async function converse(store, config, text, memory, screens = 1, { followUp = f
     await saveTurn(store, history, text, fast.reply);
     return { reply: fast.reply, rest: fast.reply, actions: fast.actions, notice: null, timing: { model: 0, tier: 'aninda' } };
   }
+  // "Magaza bagli mi / kontrol eder misin": Nerv gercek baglantiyi dener, kisa cevap (modelsiz, kopruye gitmez)
+  if (STORE_CHECK_RE.test(text) && STORE_RE.test(text) && !STORE_DATA_RE.test(text) && !/(?:^|[^\p{L}])claude/iu.test(text)) {
+    const say = await storeCheckReply(store);
+    await saveTurn(store, history, text, say);
+    return { reply: say, rest: say, actions: [{ type: 'trendyol' }], notice: null, timing: { model: 0, tier: 'aninda' } };
+  }
   // Claude koprusu komutlari (ve kopru modu acikken her soru) bilgisayardaki Claude'a gider
   const bridged = skipBridge ? null : await bridgeTurn(store, text, history, { followUp });
   if (bridged?.fallback) { fallbackNotice = bridged.notice; if (!followUp) onSentence?.(bridged.notice); }
@@ -928,6 +934,17 @@ async function converse(store, config, text, memory, screens = 1, { followUp = f
   const note = all.filter((a) => ['open', 'close', 'pc'].includes(a.type)).map((a) => (a.type === 'open' ? `[[AC adres=${a.url} ekran=${a.screen} yer=${a.place}]]` : a.type === 'close' ? `[[KAPAT ekran=${a.screen === 'all' ? 'hepsi' : a.screen}]]` : `(bilgisayara gönderildi: ${a.do} ${a.name || a.path || a.url || a.dir || a.key || a.place || ''})`)).join(' ');
   await saveTurn(store, history, text, note ? `${reply} ${note}` : reply);
   return { reply, rest, actions, notice, timing };
+}
+
+const STORE_RE = /(?:^|[^\p{L}])(?:trendyol|ma[ğg]aza)/iu;
+const STORE_CHECK_RE = /(?:ba[ğg]l[ıi]|ba[ğg]lant[ıi]|[çc]al[ıi][şs][ıi]yor\s+mu|aktif\s+mi|a[çc][ıi]k\s+m[ıi])/iu;
+// Siparis/soru/stok sorusu baglanti denetimi degildir: beyin guncel ozetle cevaplar
+const STORE_DATA_RE = /(?:sipari[şs]|soru|stok|iade|[üu]r[üu]n|sat[ıi][şs]|ciro|kargo)/iu;
+/** Trendyol baglantisini gercekten dener (tek ucuz istek) ve kisa cevap verir. */
+export async function storeCheckReply(store) {
+  if (!(await tyStatus(store)).configured) return "Trendyol mağazası Nerv'e bağlı değil. Ayarlar'dan satıcı numarası ve API anahtarlarını girmen gerekiyor.";
+  const r = await tyTest(store);
+  return r.ok ? 'Kontrol ettim: Trendyol mağazan bağlı, bağlantı çalışıyor.' : `Kontrol ettim: Trendyol bağlantısı şu an çalışmıyor. ${String(r.message || '').slice(0, 160)}`;
 }
 
 /** Son cevabin (Nerv ya da kopru, hangisi yeniyse) sesli okunmayan kismi. */

@@ -218,7 +218,8 @@ test('sesli komutlar ayirt edilir', () => {
   assert.equal(bridgeIntent('Nerv dur'), null, 'calisan is yokken "dur" kopruye gitmez');
   assert.deepEqual(bridgeIntent('Nerv dur', { running: true }), { op: 'stop' });
   assert.equal(bridgeIntent('Nerv hava nasıl'), null);
-  assert.deepEqual(bridgeIntent('Nerv hava nasıl', { mode: true }), { op: 'ask', prompt: 'hava nasıl', viaMode: true });
+  assert.equal(bridgeIntent('Nerv hava nasıl', { mode: true }), null, 'hava Nerv\'in kendi isi; kopru modunda da Nerv cevaplar');
+  assert.deepEqual(bridgeIntent('Nerv masaüstündeki klasörde kaç dosya var', { mode: true }), { op: 'ask', prompt: 'masaüstündeki klasörde kaç dosya var', viaMode: true });
 });
 
 test('sunucu: soru yardimciya gider, akis sayfaya gelir, oturum surer', async () => {

@@ -203,7 +203,18 @@ const MODE_RE = /k[öo]pr[üu]\s+mod(?:u|unu)?\s+(a[çc]|kapat)/iu;
 const PANEL_RE = /(?:k[öo]pr[üu]|claude|klod|clode)\S*\s+(?:k[öo]pr[üu]s[üu]n?[üu]?\s+)?panel\S*\s+(?:a[çc]|g[öo]ster|getir)/iu;
 const STOP_RE = /^\s*(?:n[eö]r[vf]\W*)?(?:dur|durdur|sus|iptal|yeter|tamam\s+yeter)\W*$/iu;
 // Kopru modunda bile Nerv'de kalanlar: durdurma, hafiza, panel/ayar komutlari, "detay ver", Trendyol onaylari
-const LOCAL_RE = /(?:^|[^\p{L}])(?:hat[ıi]rla|unut|not\s+al|akl[ıi]nda\s+tut|haf[ıi]za|panel|ayarlar[ıi]?\s+(?:a[çc]|g[öo]ster)|sesi\s+(?:a[çc]|k[ıi]s|y[üu]kselt|azalt)|detay|devam[ıi]n[ıi]\s+oku|ayr[ıi]nt[ıi]|hepsini\s+oku|trendyol|[üu]r[üu]n[üu]?\s+g[öo]nder|uyand[ıi]rma)/iu;
+const LOCAL_RE = /(?:^|[^\p{L}])(?:hat[ıi]rla|unut|not\s+al|akl[ıi]nda\s+tut|haf[ıi]za|panel|ayarlar[ıi]?\s+(?:a[çc]|g[öo]ster)|sesi\s+(?:a[çc]|k[ıi]s|y[üu]kselt|azalt)|detay|devam[ıi]n[ıi]\s+oku|ayr[ıi]nt[ıi]|hepsini\s+oku|[üu]r[üu]n[üu]?\s+g[öo]nder|uyand[ıi]rma)/iu;
+// Kopru modunda da Nerv'in kendi araclarinin karsiladigi konular (Trendyol, saat/tarih, hava, doviz, gundem, notlar, harcama, pencere)
+const NERV_TOPIC_RE = /(?:^|[^\p{L}])(?:trendyol|ma[ğg]aza|sipari[şs]|ciro|sat[ıi][şs]lar?[ıi]?\b|m[üu][şs]teri\s+soru|cevaps[ıi]z\s+soru|stok|iade|kargo|saat\s+ka[çc]|tarih|g[üu]nlerden|hava\s+(?:durumu|nas[ıi]l)|hava\b|ya[ğg]mur|s[ıi]cakl[ıi]k|derece|d[öo]viz|dolar|euro|avro|sterlin|alt[ıi]n|kur\b|kurlar|g[üu]ndem|takvim|toplant[ıi]|randevu|hat[ıi]rlat|notlar[ıi]?m?|harcama|b[üu]t[çc]e|masraf|pencere|ekran[ıi]?\s+(?:a[çc]|kapat))/iu;
+// Bilgisayarda/sunucuda is anlatan sozler Claude'a gider (belirsizse de Claude)
+const WORK_RE = /(?:^|[^\p{L}])(?:dosya|klas[öo]r|kod|script|betik|komut|terminal|powershell|bash|git\b|github|commit|deploy|yay[ıi]nla|sunucu|bilgisayar|masa[üu]st|excel|csv|pdf|rapor\s+(?:yaz|haz[ıi]rla|olu[şs]tur)|ara[şs]t[ıi]r|program|uygulama|site(?:yi|nin|de|ye)?\b|sayfa(?:y[ıi]|s[ıi]n[ıi])\s+(?:d[üu]zelt|g[üu]ncelle|yap)|api\b|veritaban|claude)/iu;
+
+/** Kopru modunda bu soz Nerv'de mi cozulmeli? Ucuz kural; belirsizse false (Claude'a gider). */
+export function nervHandles(text) {
+  const t = String(text || '');
+  return !WORK_RE.test(t) && (LOCAL_RE.test(t) || NERV_TOPIC_RE.test(t));
+}
+
 const MENTION_RE = new RegExp(String.raw`(?:^|[^\p{L}])${CL}`, 'iu');
 const WAKE_RE = /^\s*(?:hey\s+)?n[eö]r[vf]\w*\W*/iu;
 
@@ -236,7 +247,7 @@ export function bridgeIntent(text, { mode = false, running = false } = {}) {
     return { op: 'new', prompt: rest };
   }
   // Kopru modu: hitap edilen her soz Claude'a; yerel komutlar ve durdurma Nerv'de kalir
-  if (mode && !STOP_RE.test(t) && !LOCAL_RE.test(t)) return { op: 'ask', prompt: t, viaMode: true };
+  if (mode && !STOP_RE.test(t) && !LOCAL_RE.test(t) && !nervHandles(t)) return { op: 'ask', prompt: t, viaMode: true };
   return null;
 }
 

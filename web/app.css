@@ -327,3 +327,4 @@ input, textarea, select, .panel form.br-ask input { font-size: max(16px, 1em); }
 #app { padding-left: max(16px, env(safe-area-inset-left)); padding-right: max(16px, env(safe-area-inset-right)); }
 .speak-bar { z-index: 60; bottom: calc(env(safe-area-inset-bottom) + 76px); }
 .speak-bar button { min-height: 44px; }
+.mic-revive { display: block; margin: 10px auto 0; min-height: 52px; padding: 12px 22px; font-size: 18px; font-weight: 700; }

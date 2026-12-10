@@ -18,6 +18,7 @@ import { applyTheme, themeCards, createPrefs, initSettingsSearch, startStateLine
 import { voiceLimiter, DETAIL_RE } from '../../brain/voicecut.mjs';
 import { forVoice } from '../../brain/sesli.mjs';
 import { initNotify } from './notify-ui.js';
+import { createMicGuard } from './mic-guard.js';
 import { captureInstallPrompt } from './install.js';
 
 captureInstallPrompt();
@@ -83,6 +84,7 @@ const state = {
   mode: 'idle', // idle | enroll | listen
   speaking: false,
   speakingEndedAt: 0,
+  lastFrameAt: 0, // VAD'a son ses karesinin geldigi an (dinleme bekcisi)
   activeUntil: 0,
   queue: Promise.resolve(),
   enroll: { embeds: [], seconds: 0 },
@@ -161,6 +163,7 @@ async function openReport(id, source) {
   }
 }
 
+let micGuard = null; // dinleme bekcisi (asagida kurulur)
 const diag = { mic: 'kapalı', heard: '-', sent: '-' };
 const clock = () => new Date().toLocaleTimeString('tr-TR');
 function setDiag(patch) {
@@ -170,6 +173,12 @@ function setDiag(patch) {
 }
 
 function setOrb(s, text) {
+  // Ekran yalan soylemesin: mikrofon gercekte olmusken "Dinliyorum" yazilmaz
+  if ((s === 'listening' || s === 'hearing') && micGuard?.state.down) {
+    const g = micGuard.state;
+    s = 'loading';
+    text = g.needTap ? `Mikrofon kapandı (${g.why}). Aşağıdaki "Dinlemeyi aç"a dokun.` : `Mikrofon yeniden açılıyor (${g.why})…`;
+  }
   if ($('orb').dataset.state !== s) state.orbSince = Date.now();
   $('orb').dataset.state = s;
   if (text !== undefined) $('status').textContent = text;
@@ -416,6 +425,10 @@ async function openMic() {
   state.stream = await navigator.mediaDevices.getUserMedia({
     audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
   });
+  // iOS izi bitirir ya da susturursa bekci hemen baksin
+  const t = state.stream.getAudioTracks()[0];
+  for (const ev of ['ended', 'mute', 'unmute']) t?.addEventListener?.(ev, () => guardSoon());
+  state.lastFrameAt = Date.now();
   return state.stream;
 }
 
@@ -455,6 +468,7 @@ async function ensureEngine() {
     // Soz kesme yalnizca ses profili varken ve yalnizca Adil'in sesiyle olur.
     // Nerv'in hoparlorden gelen kendi sesi VAD icin gercek konusmadir; profil olmadan ayirt edilemez.
     onFrameProcessed: (probs, frame) => {
+      state.lastFrameAt = Date.now();
       // Uyarlanan bitis: uzun anlatimda dusunme duraklamalari sozu bolmesin
       if (probs.isSpeech >= 0.5) {
         const before = state.segSpeechMs;
@@ -835,15 +849,65 @@ function micLive() {
   return !!(state.vad?.listening && t && t.readyState === 'live' && t.enabled);
 }
 
-// Bekci: hicbir durum takili kalmasin, mikrofon kapandiysa yeniden acilsin
-let reviving = false;
+// Dinleme bekcisi. Eski bekci yalnizca state.vad.start() cagiriyordu; vad-web 0.0.31'de start(),
+// "listening" bayragi hala true ise hicbir sey yapmaz (iz bitse de). iOS izi bitirdiginde ya da
+// ses baglamini kestiginde mikrofon boylece hic geri gelmiyordu. Simdi: olc, durdur + yeniden kur, gerekirse dokunus iste.
+const vadCtx = () => state.vad?._audioContext || null;
+let ctxWatched = null;
+function watchCtx() {
+  const c = vadCtx();
+  if (!c || c === ctxWatched) return;
+  ctxWatched = c;
+  c.addEventListener?.('statechange', () => guardSoon());
+}
+micGuard = createMicGuard({
+  active: () => state.mode === 'listen' && state.running && !!state.vad && !state.speaking && Date.now() - state.speakingEndedAt > 1500 && document.visibilityState === 'visible',
+  probe: () => ({ listening: !!state.vad?.listening, track: state.stream?.getAudioTracks?.()[0] || null, ctxState: vadCtx()?.state, lastFrameAt: state.lastFrameAt }),
+  resumeCtx: async () => { await vadCtx()?.resume(); },
+  restart: async () => {
+    await state.vad.pause().catch(() => {});
+    await vadCtx()?.resume().catch(() => {});
+    await state.vad.start();
+    watchCtx();
+    state.lastFrameAt = Date.now(); // kareler gelene kadar kisa pay
+    if (!micLive()) throw new Error('mikrofon açılamadı');
+  },
+  onChange: (g) => {
+    $('mic-revive').hidden = !g.needTap;
+    if (state.mode !== 'listen' || state.speaking) return;
+    if (g.down) setOrb('listening', listeningText()); // setOrb gercek durumu yazar
+    else if ($('orb').dataset.state === 'loading') setOrb('listening', listeningText());
+    showMicDiag();
+  },
+});
+let guardTimer = null;
+function guardSoon() {
+  clearTimeout(guardTimer);
+  guardTimer = setTimeout(() => micGuard.check().catch(() => {}), 300);
+}
+function showMicDiag() {
+  const t = state.stream?.getAudioTracks?.()[0];
+  const age = state.lastFrameAt ? ((Date.now() - state.lastFrameAt) / 1000).toFixed(1) : '-';
+  const g = micGuard.state;
+  const el = $('diag-mic');
+  if (el) el.textContent = `Mikrofon izi: ${t ? t.readyState + (t.muted ? ' (susturuldu)' : '') : 'yok'} · Ses bağlamı: ${vadCtx()?.state || '-'} · Son ses karesi: ${age} sn önce · Bekçi yeniden kurdu: ${g.restarts}${g.down ? ` · Sorun: ${g.why}` : ''}`;
+}
+$('mic-revive').addEventListener('click', async () => {
+  unlockSpeech(); // dokunus aninda: iOS ses ve mikrofon kilidi
+  setOrb('loading', 'Mikrofon açılıyor…');
+  const ok = await micGuard.tap();
+  if (ok) { state.listenSince = Date.now(); setOrb('listening', listeningText()); }
+});
+setInterval(() => {
+  if (state.mode !== 'listen' || !state.running) return;
+  micGuard.check().catch(() => {});
+  showMicDiag();
+}, 1000);
+
+// Bekci: hicbir durum takili kalmasin
 setInterval(() => {
   if (state.mode !== 'listen') return;
   setDiag({ mic: micText() });
-  if (!micLive() && state.vad && !reviving) {
-    reviving = true;
-    state.vad.start().catch(() => {}).finally(() => { reviving = false; setDiag({ mic: micText() }); });
-  }
   const s = $('orb').dataset.state;
   const age = Date.now() - state.orbSince;
   if (state.speaking && Date.now() - state.speakingSince > 90000) {
@@ -981,6 +1045,9 @@ async function start() {
     await ensureEngine();
     state.mode = 'listen';
     await state.vad.start();
+    watchCtx();
+    state.lastFrameAt = Date.now();
+    micGuard.reset();
     state.running = true;
     state.listenSince = Date.now();
     setDiag({ mic: micText() });
@@ -997,6 +1064,7 @@ function stop() {
   state.running = false;
   state.activeUntil = 0;
   state.vad?.pause();
+  micGuard.reset();
   setDiag({ mic: 'kapalı' });
   mouth.cancel();
   state.wakeLock?.release?.().catch(() => {});
@@ -1006,6 +1074,8 @@ function stop() {
 
 $('orb').addEventListener('click', () => {
   if (state.speaking) return hush(); // okurken dokunmak yalnizca susturur
+  // Mikrofon olmusse dokunus dinlemeyi geri acar (durdurmaz)
+  if (state.running && state.mode === 'listen' && micGuard.state.down) return $('mic-revive').click();
   return state.running && state.mode === 'listen' ? stop() : start();
 });
 document.addEventListener('keydown', (e) => {
@@ -1030,10 +1100,7 @@ async function keepAwake() {
 function revive() {
   if (document.visibilityState !== 'visible' || !state.running || state.mode !== 'listen') return;
   keepAwake();
-  if (!micLive()) {
-    setOrb('loading', 'Mikrofon yeniden açılıyor...');
-    state.vad?.start().then(() => setOrb('listening', listeningText())).catch((err) => setOrb('off', micError(err)));
-  }
+  guardSoon(); // dinleme bekcisi olcer; olduyse durdurup yeniden kurar (start() tek basina ise yaramaz)
 }
 document.addEventListener('visibilitychange', revive);
 window.addEventListener('pageshow', revive);
@@ -1201,7 +1268,9 @@ function startTalk({ force = false, onFirstAudio = null } = {}) {
       mouth.prefetch(parts[i + 1]); // sonraki cumle bu okunurken hazirlansin
       if (i === 0 && onFirstAudio) mouth.onStart(onFirstAudio);
       const started = mouth.say(parts[i++]);
-      if ((await started) === 'cancelled') break;
+      const r = await started;
+      // iOS sesi engelledi: kalan cumleleri bekleyip sagir kalma; "Sesli oku" cubugu cikti
+      if (r === 'cancelled' || r === 'blocked') break;
     }
     if (my !== talkGen) return;
     state.speaking = false;

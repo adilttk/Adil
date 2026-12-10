@@ -39,7 +39,7 @@ export function splitSentences(text) {
  * @param {{fetchTts:(text:string, voice?:string)=>Promise<Response>, log:(kind:string, text:string)=>void}} deps
  */
 /** Cihaz sesi bu surede baslamazsa (iOS sessizce reddetti) "Sesli oku" dugmesi gosterilir. */
-export const BLOCK_CHECK_MS = 3000;
+export const BLOCK_CHECK_MS = 3500;
 
 export function createMouth(deps) {
   const audio = typeof Audio === 'function' ? new Audio() : null;
@@ -131,7 +131,13 @@ export function createMouth(deps) {
       const end = (r) => { if (finished) return; finished = true; clearTimeout(guard); clearTimeout(silentCheck); resolve(my !== token ? 'cancelled' : r); };
       // iOS reddederse speak() hata vermez, sessizce hic baslamaz: 3 sn'de baslamadiysa engellendi say
       let began = false;
-      const silentCheck = setTimeout(() => { if (!began && !finished) deps.onBlocked?.('device'); }, BLOCK_CHECK_MS);
+      const silentCheck = setTimeout(() => {
+        if (began || finished) return;
+        deps.onBlocked?.('device');
+        // Bekleme (15 sn'ye kadar) Nerv'i sagir birakir: hemen birak, dinleme geri acilsin
+        try { speechSynthesis.cancel(); } catch { /* yok */ }
+        end('blocked');
+      }, BLOCK_CHECK_MS);
       u.onstart = () => { began = true; clearTimeout(silentCheck); fireStart(); };
       u.onend = () => end('done');
       u.onerror = (ev) => {
@@ -172,7 +178,7 @@ export function createMouth(deps) {
     },
     /**
      * Bir cumleyi okur.
-     * @returns {Promise<'done'|'cancelled'|'error'>}
+     * @returns {Promise<'done'|'cancelled'|'error'|'blocked'>}
      */
     async say(text) {
       const my = token;

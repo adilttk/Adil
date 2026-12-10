@@ -36,7 +36,9 @@ test('dogal ses play() reddedilir ve cihaz sesi de baslamazsa "engellendi" bildi
   const blocked = [];
   const mouth = createMouth({ fetchTts: async () => new Response(new Blob(['x'], { type: 'audio/mpeg' })), log: () => {}, onBlocked: (k) => blocked.push(k) });
   mouth.configure({ cloud: true, voice: 'v' });
-  await mouth.say('Evet, çalışıyorum.');
+  const t0 = Date.now();
+  assert.equal(await mouth.say('Evet, çalışıyorum.'), 'blocked', 'engellenince hemen birakir');
+  assert.ok(Date.now() - t0 < 5000, 'sagir bekleme 15 sn degil');
   assert.deepEqual(blocked, ['audio', 'device']);
   cleanup();
 });
