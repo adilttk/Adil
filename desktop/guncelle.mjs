@@ -11,7 +11,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 /** Guncellenebilen dosyalar: listede olmayan isim asla yazilmaz. */
-export const HELPER_FILES = ['nerv-pc.mjs', 'kopru.mjs', 'izin.mjs', 'izin-mcp.mjs', 'guncelle.mjs', 'gelistir.mjs', 'baslat.bat', 'durdur.bat', 'guncelle.bat'];
+export const HELPER_FILES = ['nerv-pc.mjs', 'kopru.mjs', 'izin.mjs', 'izin-mcp.mjs', 'guncelle.mjs', 'gelistir.mjs', 'baslat.bat', 'durdur.bat', 'guncelle.bat', 'servis.bat'];
 export const sha256 = (buf) => createHash('sha256').update(buf).digest('hex');
 
 /** Surum karsilastirma: "1.0.2" > "1.0.1". */

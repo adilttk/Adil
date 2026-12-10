@@ -162,28 +162,66 @@ export function toolsWarning(tools, work) {
   return null;
 }
 
+// npm paketi (2.1.x) "bin/claude.exe" olarak 500 baytlik bir yer tutucuyla gelir; kurulum sonrasi betik
+// (install.cjs) onun uzerine platform paketindeki (@anthropic-ai/claude-code-win32-x64/claude.exe) gercek
+// programi kopyalar. Betik calismadiysa yer tutucu kalir: o durumda platform paketindeki program kullanilir.
+// Duzen npm kayit defterindeki 2.1.337 paket listesinden okundu (2026-12-10).
+const CLAUDE_PKG = path.join('@anthropic-ai', 'claude-code');
+const MIN_NATIVE_BYTES = 1_000_000;
+const fileSize = (p) => { try { return fs.statSync(p).size; } catch { return 0; } };
+
+/** Gorev Zamanlayici gibi PATH'in eksik oldugu baglamlarda da bakilacak klasorler (sirali, tekrarsiz). */
+export function claudeSearchDirs(env = process.env) {
+  const home = env.USERPROFILE || env.HOME || '';
+  const appData = env.APPDATA || (home && path.join(home, 'AppData', 'Roaming'));
+  const localAppData = env.LOCALAPPDATA || (home && path.join(home, 'AppData', 'Local'));
+  const dirs = [
+    ...String(env.PATH || env.Path || '').split(path.delimiter),
+    home && path.join(home, '.local', 'bin'), // Claude Code'un kendi kurulum programi
+    appData && path.join(appData, 'npm'), // npm install -g
+    localAppData && path.join(localAppData, 'Microsoft', 'WinGet', 'Links'),
+  ];
+  return [...new Set(dirs.filter(Boolean))];
+}
+
 /** claude programini bulur. Kabuk kullanmadan calistirilabilecek bicimde doner: {cmd, pre}. */
-export function findClaude(cfg = {}, { env = process.env, exists = fs.existsSync } = {}) {
+export function findClaude(cfg = {}, { env = process.env, exists = fs.existsSync, size = fileSize, platform = process.platform } = {}) {
   if (cfg.claudePath) {
     if (!exists(cfg.claudePath)) throw new Error(`config.json'daki claudePath bulunamadı: ${cfg.claudePath}`);
-    return /\.m?js$/i.test(cfg.claudePath) ? { cmd: process.execPath, pre: [cfg.claudePath] } : { cmd: cfg.claudePath, pre: [] };
+    return /\.c?m?js$/i.test(cfg.claudePath) ? { cmd: process.execPath, pre: [cfg.claudePath] } : { cmd: cfg.claudePath, pre: [] };
   }
-  const dirs = String(env.PATH || env.Path || '').split(path.delimiter).filter(Boolean);
-  const home = env.USERPROFILE || env.HOME || '';
-  if (home) dirs.push(path.join(home, '.local', 'bin'));
+  const win = platform === 'win32';
+  const dirs = claudeSearchDirs(env);
+  const isNative = (p) => exists(p) && size(p) >= MIN_NATIVE_BYTES;
+  // 1) Dogrudan program (kendi kurulum programi ya da PATH)
   for (const d of dirs) {
-    for (const n of ['claude.exe', 'claude']) {
-      const p = path.join(d, n);
-      if (exists(p) && (n.endsWith('.exe') || process.platform !== 'win32')) return { cmd: p, pre: [] };
+    const exe = path.join(d, 'claude.exe');
+    if (exists(exe) && isNative(exe)) return { cmd: exe, pre: [] };
+    if (!win && exists(path.join(d, 'claude'))) return { cmd: path.join(d, 'claude'), pre: [] };
+  }
+  // 2) npm kurulumu: claude.cmd kabuk ister (istem metni cmd'den gecmesin); onun yerine paketin icindeki program
+  const roots = [];
+  for (const d of dirs) {
+    roots.push(path.join(d, 'node_modules')); // %APPDATA%\npm\node_modules (claude.cmd ile ayni yer)
+    if (path.basename(d).toLowerCase() === 'bin') roots.push(path.join(path.dirname(d), 'lib', 'node_modules'));
+  }
+  const arch = String(env.PROCESSOR_ARCHITECTURE || '').toUpperCase() === 'ARM64' ? 'arm64' : 'x64';
+  const platPkg = path.join('@anthropic-ai', `claude-code-${win ? 'win32' : platform}-${arch}`);
+  const binName = win ? 'claude.exe' : 'claude';
+  for (const r of roots) {
+    const pkg = path.join(r, CLAUDE_PKG);
+    for (const p of [path.join(pkg, 'bin', binName), path.join(r, platPkg, binName), path.join(pkg, 'node_modules', platPkg, binName)]) {
+      if (isNative(p)) return { cmd: p, pre: [] };
+    }
+    for (const js of ['cli.js', 'cli-wrapper.cjs']) {
+      const p = path.join(pkg, js); // eski surumler cli.js; yeni surumde yedek baslatici
+      if (exists(p)) return { cmd: process.execPath, pre: [p] };
     }
   }
-  // npm ile kurulduysa claude.cmd kabuk ister; onun yerine paketin kendi betigi node ile calistirilir
-  const npmRoots = [env.APPDATA && path.join(env.APPDATA, 'npm', 'node_modules'), ...dirs.map((d) => path.join(d, 'node_modules'))].filter(Boolean);
-  for (const r of npmRoots) {
-    const p = path.join(r, '@anthropic-ai', 'claude-code', 'cli.js');
-    if (exists(p)) return { cmd: process.execPath, pre: [p] };
-  }
-  throw new Error('Claude Code bu bilgisayarda bulunamadı. KOPRU-KURULUM.md\'deki kurulum adımına bak.');
+  const shown = claudeSearchDirs({ ...env, PATH: '', Path: '' }).join(', ') || '(kullanıcı klasörü bilinmiyor)';
+  throw new Error(`Claude Code bu bilgisayarda bulunamadı. Bakılan yerler: PATH, ${shown}. `
+    + 'Claude başka bir kullanıcıya kurulduysa ya da yeri farklıysa, yardımcının config.json dosyasına '
+    + '"claudePath" ekle (ör. claude.exe\'nin tam yolu). Ayrıntı: KOPRU-KURULUM.md.');
 }
 
 /** stream-json satirlarini okuyup metin parcalarina cevirir (saf; testlerde kullanilir). */

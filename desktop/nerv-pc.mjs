@@ -25,7 +25,7 @@ import { applyUpdate } from './guncelle.mjs';
 import { createDev } from './gelistir.mjs';
 
 /** Yardimcinin surumu: Nerv Ayarlar'da gosterilir, yenisi varsa "Yardimciyi guncelle" cikar. */
-export const HELPER_VERSION = '1.2.1';
+export const HELPER_VERSION = '1.2.2';
 
 export const HOME_DIR = process.env.NERV_PC_DIR || path.join(process.env.LOCALAPPDATA || os.homedir(), 'NervPC');
 const CONFIG = path.join(HOME_DIR, 'config.json');
@@ -286,9 +286,14 @@ function run(p) {
   });
 }
 
-/** Guncellemeden sonra yeni dosyalarla yeniden baslar (kucuk pencerede). */
+// servis.bat (sunucuda zamanlanmis gorev) altinda calisirken yeniden baslatmayi o yapar: cikis kodu 3
+export const SERVIS_RESTART_CODE = 3;
+export const underServis = (env = process.env) => env.NERV_PC_SERVIS === '1';
+
+/** Guncellemeden sonra yeni dosyalarla yeniden baslar (kucuk pencerede). Servis altinda yalniz cikar. */
 function restartSelf() {
-  log({ olay: 'yeniden-basliyor' });
+  log({ olay: 'yeniden-basliyor', servis: underServis() });
+  if (underServis()) return;
   const bat = path.join(HOME_DIR, 'baslat.bat');
   if (process.platform === 'win32' && fs.existsSync(bat)) {
     spawn('cmd.exe', ['/d', '/c', 'start', '"Nerv PC Yardimcisi"', '/min', `"${bat}"`], { detached: true, stdio: 'ignore', windowsVerbatimArguments: true, cwd: HOME_DIR }).unref();
@@ -471,7 +476,7 @@ async function main(argv) {
             const r = await applyUpdate({ server: cfg.server, dir: HOME_DIR, log });
             const message = r.changed.length ? `güncellendi: ${r.version}` : `zaten güncel: ${r.version}`;
             await call(cfg, '/api/pc/result', { id: c.id, do: 'guncelle', ok: true, message }).catch(() => {});
-            if (r.changed.length) { restartSelf(); setTimeout(() => process.exit(0), 300); return; }
+            if (r.changed.length) { restartSelf(); setTimeout(() => process.exit(underServis() ? SERVIS_RESTART_CODE : 0), 300); return; }
           } catch (e) {
             log({ olay: 'guncelle', ok: false, message: e.message });
             await call(cfg, '/api/pc/result', { id: c.id, do: 'guncelle', ok: false, message: e.message }).catch(() => {});

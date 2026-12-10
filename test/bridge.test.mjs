@@ -95,12 +95,47 @@ test('stream-json akisi metne cevrilir', () => {
 
 test('claude programi kabuksuz bulunur', () => {
   const ex = (set) => (p) => set.has(p);
+  const big = () => 381_000_000;
   const home = path.join('C:', 'Users', 'x');
   const exe = path.join(home, '.local', 'bin', 'claude.exe');
-  assert.deepEqual(findClaude({}, { env: { PATH: '', USERPROFILE: home }, exists: ex(new Set([exe])) }), { cmd: exe, pre: [] });
+  const win = { platform: 'win32', size: big };
+  assert.deepEqual(findClaude({}, { env: { PATH: '', USERPROFILE: home }, exists: ex(new Set([exe])), ...win }), { cmd: exe, pre: [] });
+  // eski npm surumu (cli.js)
   const cli = path.join('C:', 'AppData', 'npm', 'node_modules', '@anthropic-ai', 'claude-code', 'cli.js');
-  assert.deepEqual(findClaude({}, { env: { PATH: '', APPDATA: path.join('C:', 'AppData') }, exists: ex(new Set([cli])) }), { cmd: process.execPath, pre: [cli] });
-  assert.throws(() => findClaude({}, { env: { PATH: '' }, exists: () => false }), /bulunamadı/);
+  assert.deepEqual(findClaude({}, { env: { PATH: '', APPDATA: path.join('C:', 'AppData') }, exists: ex(new Set([cli])), ...win }), { cmd: process.execPath, pre: [cli] });
+  assert.throws(() => findClaude({}, { env: { PATH: '' }, exists: () => false, ...win }), /bulunamadı/);
+});
+
+test('npm 2.1.x: yalniz claude.cmd ve paketin icindeki claude.exe var; PATH eksik gorev baglaminda da bulunur', () => {
+  const home = path.join('C:', 'Users', 'nerv');
+  const npmDir = path.join(home, 'AppData', 'Roaming', 'npm');
+  const pkg = path.join(npmDir, 'node_modules', '@anthropic-ai', 'claude-code');
+  const binExe = path.join(pkg, 'bin', 'claude.exe');
+  const platExe = path.join(npmDir, 'node_modules', '@anthropic-ai', 'claude-code-win32-x64', 'claude.exe');
+  const wrapper = path.join(pkg, 'cli-wrapper.cjs');
+  const files = new Map([[path.join(npmDir, 'claude.cmd'), 400], [binExe, 381_000_000], [platExe, 381_000_000], [wrapper, 10_000]]);
+  const opts = (m) => ({ env: { PATH: path.join('C:', 'Windows', 'System32'), USERPROFILE: home }, exists: (p) => m.has(p), size: (p) => m.get(p) || 0, platform: 'win32' });
+  // APPDATA yok (gorev baglami), USERPROFILE'dan bulunur; kurulum sonrasi kopyalanan program
+  assert.deepEqual(findClaude({}, opts(files)), { cmd: binExe, pre: [] });
+  // kurulum betigi calismamis: bin\claude.exe 500 baytlik yer tutucu -> platform paketindeki program
+  const stub = new Map(files); stub.set(binExe, 500);
+  assert.deepEqual(findClaude({}, opts(stub)), { cmd: platExe, pre: [] });
+  // platform paketi de yoksa yedek baslatici node ile
+  const onlyWrap = new Map(stub); onlyWrap.delete(platExe);
+  assert.deepEqual(findClaude({}, opts(onlyWrap)), { cmd: process.execPath, pre: [wrapper] });
+  // yalniz claude.cmd: cmd uzerinden calistirilmaz, acik hata ve oneri
+  const onlyCmd = new Map([[path.join(npmDir, 'claude.cmd'), 400]]);
+  assert.throws(() => findClaude({}, opts(onlyCmd)), (e) => /bulunamadı/.test(e.message) && e.message.includes(npmDir) && /claudePath/.test(e.message));
+});
+
+test('claudePath ayari her seyden once gelir; yoksa acik hata', () => {
+  const p = path.join('D:', 'Araclar', 'claude.exe');
+  const other = path.join('C:', 'Users', 'x', '.local', 'bin', 'claude.exe');
+  const exists = (q) => q === p || q === other;
+  assert.deepEqual(findClaude({ claudePath: p }, { env: { PATH: '', USERPROFILE: path.join('C:', 'Users', 'x') }, exists, size: () => 4e8, platform: 'win32' }), { cmd: p, pre: [] });
+  assert.throws(() => findClaude({ claudePath: path.join('D:', 'yok.exe') }, { env: {}, exists, platform: 'win32' }), /claudePath bulunamadı/);
+  const wrap = path.join('D:', 'x', 'cli-wrapper.cjs');
+  assert.deepEqual(findClaude({ claudePath: wrap }, { env: {}, exists: () => true, platform: 'win32' }), { cmd: process.execPath, pre: [wrap] });
 });
 
 function tmpDir() {

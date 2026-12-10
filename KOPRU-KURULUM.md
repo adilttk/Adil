@@ -102,11 +102,39 @@ Kurulum makineden bağımsızdır: kullanıcı adı ya da yol sabit değildir. H
 Sunucu için notlar:
 - Gelen port gerekmez. Yardımcı yalnızca dışarı, Nerv adresine bağlanır. Yalnızca Tailscale ile erişilen, gelen portları kapalı bir sunucuda çalışır.
 - Bellek kullanımı düşüktür. Boştayken yalnızca yardımcı çalışır. Claude süreci soru gelince açılır, cevap bitince kapanır. Aynı anda en çok bir tane çalışır.
-- Yardımcı kullanıcı oturumu açıldığında başlar (Başlangıç klasöründeki kısayol). Sunucu yeniden başlayınca oturum açılmazsa yardımcı da çalışmaz; otomatik oturum açma ya da zamanlanmış görev sonraki adımdır.
+- Yardımcı kullanıcı oturumu açıldığında başlar (Başlangıç klasöründeki kısayol). Oturum açmadan çalışması için aşağıdaki **Sunucuda arka planda çalıştırma** bölümüne bak.
 - Pencere taşıma, ses ve medya tuşları masaüstü oturumu ister. Uzak masaüstü kapalıyken bunlar çalışmayabilir. Claude köprüsü masaüstü istemez.
 - **Mikrofon:** Nerv sayfasını Uzak Masaüstü (RDP) oturumunun *içinde* açarsan mikrofon duyulmaz (RDP'de ses kaydı yönlendirmesi kapalıyken). Nerv sayfasını kendi bilgisayarında ya da telefonunda aç; işi sunucudaki yardımcı yapar.
 - **Günlüğü okumak:** `Get-Content -Encoding UTF8 "$env:LOCALAPPDATA\NervPC\nerv-pc.log" -Tail 50`. Yeni günlük dosyaları BOM'lu UTF-8 başlar; eski dosyada Türkçe harfler bozuk görünürse bu komutu kullan. Günlükte sorunun yalnızca ilk 80 karakteri tutulur.
 - **Girdi temizliği:** Kurulumda yazdığın klasör, anahtar ve makine adındaki baştaki/sondaki boşluk, tırnak, virgül ve noktalı virgül atılır (`C:\Isler,` → `C:\Isler`). Klasör yoksa oluşturmayı sorar, yol geçersizse yeniden sorar. Daha önce bozuk kaydedilmiş yol, yardımcı açılırken düzeltilir.
+
+## Sunucuda arka planda çalıştırma (oturum açmadan, isteğe bağlı)
+
+`kur.bat`'ın kısayolu yalnızca oturum açılınca çalışır. Sunucu yeniden başladığında oturum açmadan da çalışsın istersen `desktop\sunucu-gorev-kur.bat` dosyasını kullan. Masaüstü bilgisayarda buna gerek yok.
+
+1. Yardımcıyı çalıştıracak kullanıcıyla (ör. yönetici olmayan `nerv`) bir kez oturum aç. `kur.bat`'ı onunla çalıştır ve eşleştir.
+   Claude Code'u da bu kullanıcıyla kur, bir kez `claude` yazıp giriş yap.
+2. Yönetici hesabıyla `sunucu-gorev-kur.bat` dosyasına sağ tıkla › **Yönetici olarak çalıştır**. Kullanıcı adını sorar.
+   - Önce yapacaklarını yazar, onay ister.
+   - O kullanıcıya **"Toplu iş olarak oturum açma"** (SeBatchLogonRight) hakkını verir. Bu hak yönetici yapmaz. Hak yoksa görev hiç başlamaz; Görev Zamanlayıcı'da sonuç 267011 (0x41303) görünür.
+   - "Nerv PC Yardimcisi (sunucu)" görevini kurar. Görev açılıştan 1 dk sonra, yönetici yetkisi olmadan, `servis.bat` ile çalışır. Yardımcı kapanırsa ya da güncellenirse görev onu yeniden başlatır.
+   - O kullanıcının Windows şifresini gizli olarak sorar ve yalnızca Görev Zamanlayıcı'ya verir. Şifre dosyaya ya da komut geçmişine yazılmaz. Şifre değişirse betiği yeniden çalıştır.
+   - O kullanıcının Başlangıç kısayolunu kapatmayı önerir. Böylece oturum açınca ikinci bir yardımcı başlamaz. Kısayol silinmez, adı değişir.
+3. Önce denemek için: `sunucu-gorev-kur.bat -Kuru -Kullanici nerv`. Hiçbir şey değiştirmez, yalnızca planı gösterir.
+4. Kaldırmak için: `sunucu-gorev-kur.bat -Kaldir`. Görevi siler, hakkı geri almaz; hak `secpol.msc` içinden alınabilir.
+
+Notlar:
+- Güncellemeyi Nerv › Ayarlar › **Yardımcıyı güncelle** ile yap. `guncelle.bat` yardımcıyı görevin dışında, açık oturumda başlatır.
+- `durdur.bat` yardımcıyı ve görevi durdurur. Görev bir sonraki açılışta yine başlar.
+- **Claude bulunamazsa:** Yardımcı şu yerlere bakar:
+  - `config.json`'daki `claudePath` (en önce);
+  - PATH;
+  - `%USERPROFILE%\.local\bin`;
+  - `%APPDATA%\npm` (npm paketinin içindeki `claude.exe`, `claude.cmd`'nin yanı);
+  - `%LOCALAPPDATA%\Microsoft\WinGet\Links`.
+
+  Görev bağlamında PATH eksik olabilir, ama bu yerler yine de bulunur. Claude başka bir kullanıcıya kuruluysa, o kullanıcının `NervPC\config.json` dosyasına şunu ekle: `"claudePath": "C:\\...\\claude.exe"`.
+- Etki alanına (domain) bağlı sunucuda kullanıcı haklarını etki alanı ilkesi belirliyorsa yerel hak ezilebilir; betik bunu uyarır.
 
 ## Nerv-Beyin (projelere görev iletme)
 

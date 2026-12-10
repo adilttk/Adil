@@ -27,6 +27,7 @@ copy /y "%~dp0gelistir.mjs" "%DEST%\gelistir.mjs" >nul
 copy /y "%~dp0guncelle.bat" "%DEST%\guncelle.bat" >nul
 copy /y "%~dp0baslat.bat" "%DEST%\baslat.bat" >nul
 copy /y "%~dp0durdur.bat" "%DEST%\durdur.bat" >nul
+copy /y "%~dp0servis.bat" "%DEST%\servis.bat" >nul
 
 set "SERVER=https://nerv.ahmettetik-tr.workers.dev"
 if not "%~1"=="" set "SERVER=%~1"

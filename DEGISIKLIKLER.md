@@ -1,5 +1,18 @@
 # Değişiklikler
 
+## 1.2.2 — Yardımcı sunucuda oturum açmadan çalışır
+- **Claude Code bulunamadı hatası (görev bağlamı):** Yardımcı artık npm 2.1.x kurulumunu da bulur. Bu kurulumda `cli.js` yok; yalnızca `claude.cmd` ve paketin içinde `bin\claude.exe` var.
+  - Kurulum betiği çalışmadıysa bin\claude.exe yalnızca yer tutucudur; o zaman platform paketindeki `claude.exe` kullanılır.
+  - PATH eksik olsa da bilinen yerlere bakar: `.local\bin`, `%APPDATA%\npm`, WinGet.
+  - `config.json`'daki `claudePath` her zaman önce gelir.
+  - Bulunamazsa hata, bakılan yerleri ve `claudePath` önerisini söyler.
+- **Sunucuda arka planda çalıştırma (isteğe bağlı):** `desktop\sunucu-gorev-kur.bat` (yönetici olarak).
+  - Seçilen kullanıcıya "Toplu iş olarak oturum açma" hakkını verir.
+  - Açılışta, oturum açmadan çalışan bir zamanlanmış görev kurar.
+  - Şifre hiçbir dosyaya yazılmaz.
+  - Yeni `servis.bat`, yardımcı kapanınca ya da güncellenince onu yeniden başlatır.
+  - `kur.bat`'ın masaüstü davranışı değişmedi. Ayrıntı: KOPRU-KURULUM.md.
+
 ## 1.2.1 — "Beyne ulaşılamadı" arızası (Cloudflare günlük sınırı)
 - **Neden:** Cloudflare ücretsiz planında Durable Object için günde 100.000 istek sınırı var.
   Eski worker her ayar okuma/yazmayı ayrı istek sayıyordu ve yardımcı 2 sn'de bir soruyordu; sınır doldu.
