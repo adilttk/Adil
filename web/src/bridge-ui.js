@@ -4,6 +4,9 @@
 import { voiceCut, speakable } from '../../brain/voicecut.mjs';
 import { approvalsSpeech } from '../../brain/sesli.mjs';
 const READ_MS = 600;
+// Bu kadar suredir ne yazi ne yardimci sinyali geldiyse durum bir kez yeniden sorulur, yoksa "cevap gelmedi"
+export const NO_ANSWER_MS = 90_000;
+export const NO_ANSWER_TEXT = 'Cevap gelmedi. Bilgisayardaki yardımcı bağlantıyı kaybetmiş olabilir; sonuç sonradan gelirse Geçmiş\'te görünür.';
 const SPOKEN_MAX = 260; // sesli okunacak en uzun kisim; gerisi panelde
 
 const el = (tag, cls, text) => {
@@ -129,11 +132,36 @@ export function initBridge({ $, api, log, speak, refreshPanels: refreshOuter }) 
   const listeners = new Set();
   const notify = () => { for (const f of listeners) f(); };
 
+  /** Uzun suredir hareket yok: durumu bir kez yeniden sor; is bitmisse goster, degilse "cevap gelmedi". */
+  async function recheck() {
+    live.rechecked = true;
+    let s = null;
+    try { s = await api('/api/bridge'); } catch { /* asagida "cevap gelmedi" */ }
+    const j = s?.job;
+    if (j && j.id === live.id && j.status !== 'running' && j.status !== 'queued') {
+      if ((j.text || '').length > live.text.length) live.text = j.text;
+      return { status: j.status, error: j.error || null, text: '' };
+    }
+    const h = (s?.history || []).find((x) => x.id === live.id);
+    if (h) { if ((h.a || '').length > live.text.length) live.text = h.a; return { status: h.status, error: h.error || null, text: '' }; }
+    if (j && j.id === live.id) { live.changedAt = Date.now(); return null; } // sunucu hala calisiyor diyor: biraz daha bekle
+    return { status: 'error', error: NO_ANSWER_TEXT, text: '', noAnswer: true };
+  }
+
   async function tick() {
     if (!live.id) return;
     try {
-      const r = await api(`/api/bridge/read?id=${live.id}&from=${live.text.length}`);
-      if (r.status === 'missing') { stopPolling(); return; }
+      let r = null;
+      try { r = await api(`/api/bridge/read?id=${live.id}&from=${live.text.length}`); } catch { /* ag/sunucu hatasi: asagida sure dolarsa yeniden sorulur */ }
+      if (r && r.status !== 'missing' && ((r.text || '').length || r.status !== live.status || (r.lastAt && r.lastAt !== live.lastAt))) live.changedAt = Date.now();
+      if (r?.lastAt) live.lastAt = r.lastAt;
+      if (!r || r.status === 'missing') {
+        if (Date.now() - (live.changedAt || 0) < NO_ANSWER_MS && r?.status !== 'missing') { timer = setTimeout(tick, READ_MS); return; }
+        r = live.rechecked ? { status: 'error', error: NO_ANSWER_TEXT, text: '', noAnswer: true } : await recheck();
+        if (!r) { timer = setTimeout(tick, READ_MS); return; }
+      } else if ((r.status === 'running' || r.status === 'queued') && Date.now() - (live.changedAt || 0) > NO_ANSWER_MS && !live.rechecked) {
+        r = (await recheck()) || r;
+      }
       live.text += r.text || '';
       live.status = r.status;
       live.error = r.error || null;
@@ -148,20 +176,28 @@ export function initBridge({ $, api, log, speak, refreshPanels: refreshOuter }) 
       if (done) {
         stopPolling();
         if (r.status === 'done') log('nerv', `Claude: ${live.text}`);
+        else if (r.noAnswer) { log('err', `Claude köprüsü: ${live.error}`); if (!live.spoken) { live.spoken = true; speak('Claude\'dan cevap gelmedi.'); } }
         else if (r.status === 'error') { log('err', `Claude köprüsü: ${live.error}`); if (!live.spoken) speak(`Claude cevap veremedi: ${live.error}`); }
         status = null;
         refreshPanels();
         return;
       }
-    } catch { /* ag hatasi: sonra tekrar */ }
+    } catch { /* beklenmeyen: sonra tekrar */ }
     timer = setTimeout(tick, READ_MS);
   }
+
+  // Sayfa arka plandan one gelince takip suruyorsa hemen yeniden sor (telefon kilitliyken zamanlayici durabilir)
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden || !live.id || (live.status !== 'running' && live.status !== 'queued')) return;
+    stopPolling();
+    tick();
+  });
 
   function stopPolling() { clearTimeout(timer); timer = null; }
 
   function follow(id, q = '') {
     stopPolling();
-    Object.assign(live, { id, q, text: '', status: 'queued', error: null, spoken: false });
+    Object.assign(live, { id, q, text: '', status: 'queued', error: null, spoken: false, changedAt: Date.now(), lastAt: 0, rechecked: false });
     notify();
     refreshPanels();
     timer = setTimeout(tick, 300);

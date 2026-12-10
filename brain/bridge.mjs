@@ -46,7 +46,7 @@ async function currentJob(store, now = Date.now()) {
   if (job.status === 'queued' && now - job.at > QUEUE_WAIT_MS) error = 'Bilgisayardaki yardımcı soruyu almadı. Yardımcı açık mı?';
   if (job.status === 'running' && now - (job.lastAt || job.at) > SILENT_MS) error = 'Bilgisayardaki yardımcıdan bir dakikadır ses çıkmadı; iş durduruldu.';
   if (!error) return job;
-  return finish(store, job, { ok: false, error });
+  return finish(store, { ...job, silent: true }, { ok: false, error });
 }
 
 async function finish(store, job, { ok, error = null, cost = null, denials = 0 }) {
@@ -101,15 +101,23 @@ export async function startBridge(store, queue, { prompt, fresh = false, memory 
     await finish(store, prev, { ok: false, error: 'durduruldu' });
   }
   if (fresh) await store.set('bridge:session', null);
-  const resume = fresh ? null : await store.get('bridge:session');
+  const sess = fresh ? null : sessionOf(await store.get('bridge:session'));
+  const resume = sess?.id || null;
   const id = randomBytes(6).toString('hex');
   const job = { id, dev: pc.id, work: !!pc.workMode, q, text: '', status: 'queued', at: Date.now(), lastAt: 0, seq: -1, error: null, cancel: false };
   await store.set('bridge:job', job);
   // Is modu: makine Ayarlar'da acikken; hatirlanan (yalnizca "sor" kademesi) kurallar da gider
   const work = pc.workMode ? { mode: 'is', rules: await getRules(store, pc.id), trust: pc.trust === 'rahat' ? 'rahat' : 'dikkatli' } : {};
-  const action = { do: 'claude_sor', job: id, prompt: q, ...work, ...(resume ? { resume } : {}), ...(!resume && memory ? { memory: String(memory).slice(0, 8000) } : {}) };
+  const action = { do: 'claude_sor', job: id, prompt: q, ...work, ...(resume ? { resume, ...(sess.where ? { resumeWhere: sess.where } : {}) } : {}), ...(memory ? { memory: String(memory).slice(0, 8000) } : {}) };
   if (!(await queue([action]))) throw new BridgeError('Bilgisayar yardımcısı eşleşmemiş.');
   return job;
+}
+
+/** Saklanan oturum: eski surumlerde duz metin (kimlik), simdi {id, where}. */
+export function sessionOf(v) {
+  if (typeof v === 'string' && v) return { id: v, where: null };
+  if (v && typeof v === 'object' && typeof v.id === 'string' && v.id) return { id: v.id, where: typeof v.where === 'string' ? v.where : null };
+  return null;
 }
 
 /** Yardimcidan gelen parca. Doner: {cancel} */
@@ -117,10 +125,12 @@ export async function bridgePart(store, body = {}, devId = null) {
   const job = await store.get('bridge:job');
   const id = String(body.id || '');
   if (!job || job.id !== id || (job.dev && devId && job.dev !== devId)) return { cancel: true }; // bilinmeyen ya da eski is: durdur
-  if (job.status !== 'running' && job.status !== 'queued') return { cancel: true };
+  // Sessizlikten dusurulmus is: yardimci baglantiyi geri bulup SONUCU getirirse kabul edilir (sonuc kaybolmasin)
+  const late = job.silent && job.status === 'error' && body.done === true;
+  if (job.status !== 'running' && job.status !== 'queued' && !late) return { cancel: true };
   const seq = Number(body.seq);
   if (Number.isFinite(seq) && seq <= job.seq) return { cancel: job.cancel }; // tekrar gelen parca
-  const next = { ...job, status: 'running', lastAt: Date.now(), seq: Number.isFinite(seq) ? seq : job.seq + 1 };
+  const next = { ...job, status: 'running', error: null, silent: false, lastAt: Date.now(), seq: Number.isFinite(seq) ? seq : job.seq + 1 };
   next.text = (job.text + String(body.text || '')).slice(0, MAX_TEXT);
   if (Array.isArray(body.audit) && body.audit.length) await addAudit(store, body.audit.slice(0, 50).map((e) => cleanAudit(e, job.id)));
   // Claude'un o calismada gordugu araclar (bir kez, ilk parcayla gelir)
@@ -128,7 +138,13 @@ export async function bridgePart(store, body = {}, devId = null) {
     const list = body.tools.slice(0, 60).map((t) => String(t).replace(/[^\w:.-]/g, '').slice(0, 60)).filter(Boolean);
     await store.set('bridge:tools', { at: Date.now(), job: job.id, work: !!job.work, list, warning: body.toolsWarning ? String(body.toolsWarning).slice(0, 300) : null });
   }
-  if (typeof body.session === 'string' && /^[A-Za-z0-9][\w-]{7,79}$/.test(body.session)) await store.set('bridge:session', body.session);
+  // Oturum kimligi, olustugu makine+kullanici+klasor ozetiyle ("where") saklanir; yardimci sifirlarsa silinir
+  if (body.sessionReset === true) await store.set('bridge:session', null);
+  if (typeof body.session === 'string' && /^[A-Za-z0-9][\w-]{7,79}$/.test(body.session)) {
+    const where = typeof body.where === 'string' && /^[0-9a-f]{16}$/.test(body.where) ? body.where : null;
+    const cur = sessionOf(await store.get('bridge:session'));
+    if (cur?.id !== body.session || cur?.where !== where) await store.set('bridge:session', { id: body.session, where });
+  }
   if (body.done) {
     if (typeof body.result === "string" && body.result) next.result = body.result.slice(0, MAX_TEXT);
     await finish(store, next, { ok: !!body.ok, error: body.ok ? null : String(body.error || 'Claude cevap veremedi.').slice(0, 300), cost: typeof body.cost === 'number' ? body.cost : null, denials: Number(body.denials) || 0 });
@@ -149,7 +165,7 @@ export async function bridgeRead(store, id, from = 0) {
     return { status: h.status, text: h.a.slice(from), len: h.a.length, error: h.error };
   }
   const f = Math.max(0, Math.min(Number(from) || 0, job.text.length));
-  return { status: job.status, text: job.text.slice(f), len: job.text.length, error: job.error, ...(job.result ? { result: job.result } : {}), approvals: (await pendingApprovals(store)).filter((a) => a.job === job.id) };
+  return { status: job.status, text: job.text.slice(f), len: job.text.length, error: job.error, lastAt: job.lastAt || job.at, ...(job.result ? { result: job.result } : {}), approvals: (await pendingApprovals(store)).filter((a) => a.job === job.id) };
 }
 
 export async function cancelBridge(store, queue) {

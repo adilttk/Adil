@@ -14,7 +14,8 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import http from 'node:http';
-import { randomBytes } from 'node:crypto';
+import { randomBytes, createHash } from 'node:crypto';
+import os from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { classify, rememberedAllows } from './izin.mjs';
 
@@ -224,11 +225,32 @@ export function findClaude(cfg = {}, { env = process.env, exists = fs.existsSync
     + '"claudePath" ekle (ör. claude.exe\'nin tam yolu). Ayrıntı: KOPRU-KURULUM.md.');
 }
 
+// --- Oturum surdurme --------------------------------------------------------------
+// Claude oturumu, olusturuldugu makinenin, Windows kullanicisinin ve calisma klasorunun profilinde durur.
+// Yardimci baska kullaniciya/klasore tasininca eski kimlikle --resume calismaz. Bu yuzden kimlik, bu ucunun
+// kisa ozetiyle ("nerede") birlikte saklanir; uymazsa kullanilmaz.
+export const FRESH_NOTICE = 'Önceki konuşmayı bulamadım, yeni konu açtım.';
+export function sessionWhere({ cwd = '', host = os.hostname(), user = null } = {}) {
+  let u = user;
+  if (u == null) { try { u = os.userInfo().username; } catch { u = process.env.USERNAME || process.env.USER || ''; } }
+  return createHash('sha256').update(`${String(host).toLowerCase()}\n${String(u).toLowerCase()}\n${path.resolve(cwd || '.').toLowerCase()}`).digest('hex').slice(0, 16);
+}
+/**
+ * --resume ile baslayan calisma "oturum yok" turunden bittiyse ve HICBIR SEY yapilmadiysa (cikti yok, arac yok,
+ * onay istenmedi, iptal/zaman asimi degil) yeni oturumla bir kez denemek guvenlidir. Yarim kalan is asla tekrarlanmaz.
+ */
+export function resumeFailed({ out = {}, code = 0, stderr = '', cancelled = false, timedOut = false, gateUsed = false } = {}) {
+  if (cancelled || timedOut || gateUsed) return false;
+  if (out.text || out.toolUses || out.denials || (out.audit || []).some((e) => e.olay === 'arac')) return false;
+  if (!out.error && code === 0) return false;
+  return /no conversation found|session[^\n]*(not found|does not exist|bulunamad)|error_during_execution|--resume/i.test(`${out.error || ''}\n${stderr || ''}`);
+}
+
 /** stream-json satirlarini okuyup metin parcalarina cevirir (saf; testlerde kullanilir). */
 export function streamParser() {
   let buf = '';
   let partial = false;
-  const out = { session: null, text: '', result: null, error: null, cost: null, denials: 0, audit: [], tools: null };
+  const out = { session: null, text: '', result: null, error: null, cost: null, denials: 0, audit: [], tools: null, toolUses: 0 };
   function line(l) {
     let e;
     try { e = JSON.parse(l); } catch { return ''; }
@@ -242,6 +264,7 @@ export function streamParser() {
     // Arac cagrilari ve sonuclari gunluge (is modunda her cagri kayda gecer)
     if (e.type === 'assistant' || e.type === 'user') {
       for (const b of e.message?.content || []) {
+        if (b?.type === 'tool_use') out.toolUses += 1;
         if (b?.type === 'tool_use') out.audit.push({ olay: 'arac', tool: String(b.name).slice(0, 60), detail: JSON.stringify(b.input || {}).slice(0, 300) });
         if (b?.type === 'tool_result') out.audit.push({ olay: 'sonuc', ok: !b.is_error, detail: (typeof b.content === 'string' ? b.content : JSON.stringify(b.content || '')).slice(0, 200) });
       }
@@ -293,7 +316,7 @@ export function streamParser() {
  * send(parca) her ~400 ms'de ve bitiste cagrilir; {cancel:true} donerse surec oldurulur.
  * approvals: { request(body), status(id) } — is modunda Adil'in onayini Nerv uzerinden ister (yalnizca okur, karar veremez).
  */
-export function createBridge({ cfg, log, spawnFn = spawn, now = Date.now, timeoutMs = BRIDGE_TIMEOUT_MS, approvals = null, helperDir = '', approvalPollMs = 1000, approvalMaxMs = 5 * 60_000, settingsCheck = userSettingsProblem, dirCheck = checkWorkDirs }) {
+export function createBridge({ cfg, log, spawnFn = spawn, now = Date.now, timeoutMs = BRIDGE_TIMEOUT_MS, approvals = null, helperDir = '', approvalPollMs = 1000, approvalMaxMs = 5 * 60_000, settingsCheck = userSettingsProblem, dirCheck = checkWorkDirs, retryBaseMs = 2000, finalRetries = 6 }) {
   let current = null;
   function kill(child) {
     if (!child || child.exitCode !== null) return;
@@ -346,6 +369,7 @@ export function createBridge({ cfg, log, spawnFn = spawn, now = Date.now, timeou
         let q = {};
         try { q = JSON.parse(body); } catch { /* bos */ }
         // Ayni anda tek karar: istekler sirayla sorulur
+        job.gateUsed = true;
         job.gateChain = (job.gateChain || Promise.resolve()).then(() => decideOne(String(q.tool || ''), q.input || {}));
         const d = await job.gateChain.catch(() => ({ allow: false, message: 'İzin kapısı hatası.' }));
         res.writeHead(200, { 'content-type': 'application/json' });
@@ -368,7 +392,9 @@ export function createBridge({ cfg, log, spawnFn = spawn, now = Date.now, timeou
       const t0 = now();
       const job = { id, cancelled: false, child: null };
       current = job;
-      const parser = streamParser();
+      let parser = streamParser();
+      let where = null;
+      let sessionReset = false;
       const auditBuf = [];
       const audit = (e) => { const x = { t: new Date(now()).toISOString(), ...e }; auditBuf.push(x); log({ olay: 'izin', id, ...e }); };
       let pending = '';
@@ -382,8 +408,34 @@ export function createBridge({ cfg, log, spawnFn = spawn, now = Date.now, timeou
       let toolsSent = false;
       const work = action.mode === 'is';
       // Parcalar sirayla gider (biri bitmeden digeri yola cikmaz); bos parca yalnizca 2 sn'de bir (yasiyorum sinyali)
+      // Gonderilemeyen parca kaybolmaz: AYNI sira numarasiyla (sunucu tekrari yok sayar) artan beklemeyle yeniden gider.
+      let unsent = null;
+      let retryAt = 0;
+      let failures = 0;
+      const trySend = async (payload) => {
+        try {
+          const r = await send(payload);
+          failures = 0;
+          retryAt = 0;
+          return r || {};
+        } catch (e) {
+          failures += 1;
+          retryAt = now() + Math.min(retryBaseMs * 2 ** (failures - 1), 60_000);
+          log({ olay: 'kopru-gonderilemedi', id, sira: payload.seq, son: !!payload.done, deneme: failures, hata: String(e?.message || e).slice(0, 120) });
+          return null;
+        }
+      };
       const flush = (final = null) => {
         chain = chain.then(async () => {
+          if (unsent) {
+            if (!final && now() < retryAt) return;
+            const r = await trySend(unsent);
+            if (!r) return;
+            const wasFinal = !!unsent.done;
+            unsent = null;
+            if (wasFinal) return;
+            if (r.cancel && !final) { job.cancelled = true; kill(job.child); }
+          }
           const events = [...auditBuf.splice(0), ...parser.takeAudit()];
           if (!final && !pending && !events.length && now() - lastSent < 2000) return;
           const text = pending;
@@ -395,13 +447,25 @@ export function createBridge({ cfg, log, spawnFn = spawn, now = Date.now, timeou
             const warn = toolsWarning(tools, work);
             log({ olay: 'claude-araclari', id, araclar: tools.join(','), ...(warn ? { uyari: warn } : {}) });
           }
-          const r = await send({ id, seq: seq++, text, session: parser.out.session, ...(events.length ? { audit: events } : {}), ...(tools ? { tools, toolsWarning: toolsWarning(tools, work) } : {}), ...(final || {}) }).catch(() => null);
-          if (r?.cancel && !final) { job.cancelled = true; kill(job.child); }
+          const reset = sessionReset; sessionReset = false;
+          const payload = { id, seq: seq++, text, session: parser.out.session, ...(where ? { where } : {}), ...(reset ? { sessionReset: true } : {}), ...(events.length ? { audit: events } : {}), ...(tools ? { tools, toolsWarning: toolsWarning(tools, work) } : {}), ...(final || {}) };
+          const r = await trySend(payload);
+          if (!r) { unsent = payload; return; }
+          if (r.cancel && !final) { job.cancelled = true; kill(job.child); }
         });
         return chain;
       };
+      /** Son parca (sonuc) teslim edilene kadar artan beklemeyle dener; olmazsa gunluge yazar. */
+      const deliverFinal = async (final) => {
+        await flush(final);
+        for (let i = 0; unsent && i < finalRetries; i++) {
+          await new Promise((r) => setTimeout(r, Math.max(0, retryAt - now())));
+          await flush(final);
+        }
+        if (unsent) log({ olay: 'kopru-sonuc-gonderilemedi', id, hata: 'Sonuç Nerv\'e ulaştırılamadı (sunucu cevap vermedi).' });
+      };
       try {
-        let args;
+        let makeArgs;
         let cwd;
         let limit = timeoutMs;
         if (work) {
@@ -413,42 +477,67 @@ export function createBridge({ cfg, log, spawnFn = spawn, now = Date.now, timeou
           if (problem) throw new Error(problem);
           gate = await startGate(job, { workDirs: dirs, helperDir, beyinDir: cfg.beyinDir || null, dev: !!local.devDir, created: new Set() }, [...(action.rules || [])].filter((k) => /^(Bash|Read|Edit|Write|WebFetch)\(/.test(k)), audit, action.trust === 'rahat' ? 'rahat' : 'dikkatli');
           const mcpConfig = { mcpServers: { nervizin: { command: process.execPath, args: [path.join(HERE, 'izin-mcp.mjs')], env: { NERV_IZIN_PORT: String(gate.port), NERV_IZIN_TOKEN: gate.token } } } };
-          args = [...claudeWorkArgs({ prompt: action.prompt, resume: action.resume, memory: action.memory, workDirs: dirs, beyinDir: cfg.beyinDir || null, mcpConfig })];
+          makeArgs = (resume) => claudeWorkArgs({ prompt: action.prompt, resume, memory: action.memory, workDirs: dirs, beyinDir: cfg.beyinDir || null, mcpConfig });
           cwd = dirs[0];
           limit = cfg.workTimeoutMin ? cfg.workTimeoutMin * 60_000 : WORK_TIMEOUT_MS;
         } else {
           cwd = cfg.bridgeDir;
           if (!cwd || !fs.existsSync(cwd)) throw new Error('Köprü klasörü ayarlı değil ya da yok. kur.bat ile seç.');
-          args = [...claudeArgs({ prompt: action.prompt, resume: action.resume, memory: action.memory, web: !!cfg.bridgeWeb, beyinDir: cfg.beyinDir || null })];
+          makeArgs = (resume) => claudeArgs({ prompt: action.prompt, resume, memory: action.memory, web: !!cfg.bridgeWeb, beyinDir: cfg.beyinDir || null });
         }
         const exe = findClaude(cfg);
-        args = [...exe.pre, ...args];
-        log({ olay: 'kopru-basladi', id, mod: work ? 'iş' : 'salt okunur', yeni: !action.resume, soru: String(action.prompt || '').slice(0, 80) });
-        const child = spawnFn(exe.cmd, args, { cwd, env: childEnv(process.env, { work }), windowsHide: true, shell: false, stdio: ['ignore', 'pipe', 'pipe'] });
-        job.child = child;
-        child.stdout.setEncoding('utf8');
-        child.stderr.setEncoding('utf8');
-        child.stdout.on('data', (d) => { pending += parser.push(d); });
-        child.stderr.on('data', (d) => { stderr = (stderr + d).slice(-2000); });
-        flushTimer = setInterval(() => { flush(); }, 400);
-        timer = setTimeout(() => { job.timedOut = true; kill(child); }, limit);
-        const code = await new Promise((resolve, reject) => {
-          child.on('error', reject);
-          child.on('close', resolve);
-        });
-        pending += parser.end();
-        clearInterval(flushTimer);
+        where = sessionWhere({ cwd });
+        let resume = action.resume || null;
+        // Kimlik baska makine/kullanici/klasorde olusmussa hic denenmez
+        if (resume && action.resumeWhere && action.resumeWhere !== where) {
+          log({ olay: 'kopru-oturum-sifirlandi', id, neden: 'makine, kullanıcı ya da klasör değişti' });
+          resume = null;
+          sessionReset = true;
+          pending += `${FRESH_NOTICE}\n\n`;
+        }
+        let code;
+        for (let attempt = 0; ; attempt++) {
+          const args = [...exe.pre, ...makeArgs(resume)];
+          log({ olay: 'kopru-basladi', id, mod: work ? 'iş' : 'salt okunur', yeni: !resume, ...(attempt ? { yenidenDeneme: true } : {}), soru: String(action.prompt || '').slice(0, 80) });
+          stderr = '';
+          job.gateUsed = false;
+          const child = spawnFn(exe.cmd, args, { cwd, env: childEnv(process.env, { work }), windowsHide: true, shell: false, stdio: ['ignore', 'pipe', 'pipe'] });
+          job.child = child;
+          child.stdout.setEncoding('utf8');
+          child.stderr.setEncoding('utf8');
+          child.stdout.on('data', (d) => { pending += parser.push(d); });
+          child.stderr.on('data', (d) => { stderr = (stderr + d).slice(-2000); });
+          flushTimer = setInterval(() => { flush(); }, 400);
+          timer = setTimeout(() => { job.timedOut = true; kill(child); }, limit);
+          code = await new Promise((resolve, reject) => {
+            child.on('error', reject);
+            child.on('close', resolve);
+          });
+          pending += parser.end();
+          clearInterval(flushTimer);
+          clearTimeout(timer);
+          // Eski oturum bulunamadi ve hicbir sey yapilmadi: yeni oturumla YALNIZ BIR KEZ
+          if (attempt === 0 && resume && resumeFailed({ out: parser.out, code, stderr, cancelled: job.cancelled, timedOut: job.timedOut, gateUsed: job.gateUsed })) {
+            log({ olay: 'kopru-oturum-yok', id, hata: String(parser.out.error || stderr.trim().split('\n').pop() || code).slice(0, 120) });
+            resume = null;
+            sessionReset = true;
+            parser = streamParser();
+            pending += `${FRESH_NOTICE}\n\n`;
+            continue;
+          }
+          break;
+        }
         const o = parser.out;
         let error = null;
         if (job.cancelled) error = 'durduruldu';
         else if (job.timedOut) error = `zaman aşımı (${Math.round(limit / 1000)} sn)`;
         else if (o.error) error = o.error;
         else if (code !== 0 && !o.text) error = (stderr.trim().split('\n').pop() || `çıkış kodu ${code}`).slice(0, 300);
-        await flush({ done: true, ok: !error, error, cost: o.cost, denials: o.denials, ...(typeof o.result === "string" && o.result ? { result: o.result.slice(0, 8000) } : {}) });
+        await deliverFinal({ done: true, ok: !error, error, cost: o.cost, denials: o.denials, ...(typeof o.result === "string" && o.result ? { result: o.result.slice(0, 8000) } : {}) });
         log({ olay: 'kopru-bitti', id, ok: !error, hata: error, sure: now() - t0, uzunluk: o.text.length, oturum: o.session, maliyetTahmini: o.cost, reddedilenArac: o.denials });
       } catch (e) {
         clearInterval(flushTimer);
-        await flush({ done: true, ok: false, error: e.message });
+        await deliverFinal({ done: true, ok: false, error: e.message });
         log({ olay: 'kopru-hata', id, hata: e.message });
       } finally {
         clearTimeout(timer);

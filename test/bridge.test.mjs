@@ -253,12 +253,12 @@ test('sunucu: soru yardimciya gider, akis sayfaya gelir, oturum surer', async ()
   assert.equal(st.dir, 'Nerv Kopru');
   assert.equal(st.online, true);
 
-  // ikinci soru ayni oturumu surdurur, hafiza tekrar gitmez
+  // ikinci soru ayni oturumu surdurur; hafiza yalniz yedek olarak gider (oturum bulunamazsa yeni oturumda kullanilir)
   await j('/api/chat', { method: 'POST', body: { text: 'Nerv Claude ile devam et' } });
   const c2 = (await j('/api/pc/poll', { device: key })).commands[0].action;
   assert.equal(c2.resume, 'sess-1234-abcd');
   assert.equal(c2.prompt, 'Devam et.');
-  assert.equal(c2.memory, undefined);
+  assert.ok(!claudeArgs({ prompt: c2.prompt, resume: c2.resume, memory: c2.memory }).join(' ').includes('kahve'), 'surdurulen oturuma hafiza eklenmez');
 
   // "dur": durdurma komutu yardimciya gider, sonraki parcaya cancel doner
   const stop = await j('/api/chat', { method: 'POST', body: { text: 'Nerv dur' } });

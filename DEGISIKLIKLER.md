@@ -1,5 +1,18 @@
 # Değişiklikler
 
+## 1.2.4 — Köprü oturumu ve hata günlüğü
+- **Köprü, eski oturum bulunamayınca takılmaz.** Oturum kimliği artık oluştuğu makine, Windows kullanıcısı ve çalışma klasörünün kısa özetiyle saklanıyor. Bunlardan biri değiştiyse kimlik hiç kullanılmıyor.
+  - `--resume` "oturum yok" ya da boş `error_during_execution` ile biterse kimlik silinir ve aynı soru yeni oturumla **yalnız bir kez** sorulur.
+  - Yeniden deneme yalnızca Claude hiçbir şey yapmadıysa olur: çıktı yok, araç çalışmadı, onay istenmedi. Yarım kalan iş tekrarlanmaz.
+  - Kullanıcıya kısa bilgi gider: "Önceki konuşmayı bulamadım, yeni konu açtım." Yol ya da kimlik okunmaz.
+- **Hata günlüğü:** Sunucu hata verince günlük satırında artık durum kodu, istek yolu (sorgu dizgisi olmadan) ve cevabın ilk 200 karakteri var. Cihaz anahtarı, şifre ve yetki bilgisi maskelenir.
+- **"yazıyor…"da takılma:**
+  - Yardımcı, gönderemediği parçayı ve sonucu atmıyor. Aynı sıra numarasıyla, artan beklemeyle yeniden gönderiyor; sunucu tekrarları yok sayıyor.
+  - Sunucu, sessizlikten düşürdüğü işin geç gelen sonucunu yine kaydediyor.
+  - Sayfa, iş 90 sn hareketsiz kalırsa durumu bir kez yeniden soruyor. Hâlâ sonuç yoksa "Cevap gelmedi" diyor ve beklemeyi bırakıyor.
+  - Sayfa öne gelince takip hemen sürüyor.
+- **Artan bekleme:** 5xx ya da ağ hatasında yardımcı en az 5 sn bekler. Süre katlanarak en çok 5 dk'ya çıkar. Cloudflare günlük sınırı doluysa (503) 15 dk bekler.
+
 ## 1.2.3 — Yardımcıda tek kopya
 - Aynı kullanıcı ve kurulum klasöründe ikinci bir yardımcı başlarsa günlüğe "zaten-calisiyor" yazar ve kod 4 ile çıkar.
   - Kilit, Windows'ta adlandırılmış kanaldır (named pipe). Süreç çökse de kendiliğinden bırakılır.

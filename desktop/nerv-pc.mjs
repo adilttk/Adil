@@ -27,7 +27,7 @@ import { applyUpdate } from './guncelle.mjs';
 import { createDev } from './gelistir.mjs';
 
 /** Yardimcinin surumu: Nerv Ayarlar'da gosterilir, yenisi varsa "Yardimciyi guncelle" cikar. */
-export const HELPER_VERSION = '1.2.3';
+export const HELPER_VERSION = '1.2.4';
 
 export const HOME_DIR = process.env.NERV_PC_DIR || path.join(process.env.LOCALAPPDATA || os.homedir(), 'NervPC');
 const CONFIG = path.join(HOME_DIR, 'config.json');
@@ -376,8 +376,35 @@ async function call(cfg, p, body, timeoutMs = 15000) {
   }
   if (res.status === 401) throw Object.assign(new Error('Anahtar sorunu: cihaz anahtarı geçersiz. Nerv Ayarlar\'dan yeni anahtar oluşturup tekrar dene (yeni anahtar eskisini geçersiz yapar).'), { fatal: true });
   if (res.status === 404 || res.status === 405) throw Object.assign(new Error(`Adres sorunu: ${cfg.server} bir Nerv sunucusu değil ya da Nerv güncel değil.`), { fatal: true });
-  if (!res.ok) throw new Error(`Sunucu sorunu: Nerv ${res.status} hatası verdi, biraz sonra tekrar dene.`);
+  if (!res.ok) {
+    const body = await res.text().catch(() => '');
+    throw Object.assign(new Error(`Sunucu sorunu: Nerv ${res.status} hatası verdi, biraz sonra tekrar dene.`), errorDetail(res.status, p, body, cfg.key));
+  }
   return res.json();
+}
+
+/**
+ * Gunluge yazilacak hata ayrintisi: durum kodu, istek yolu (sorgu dizgisi yok) ve cevabin ilk 200 karakteri.
+ * Cihaz anahtari, yetki basligi ya da sifre gunluge girmez (cevapta gecse bile maskelenir).
+ */
+export function errorDetail(status, p, body, key = '') {
+  const yol = String(p || '').split(/[?#]/)[0].slice(0, 80);
+  let govde = String(body || '').replace(/\s+/g, ' ').trim();
+  if (key && key.length >= 8) govde = govde.split(key).join('***');
+  govde = govde.replace(/(bearer|authorization|x-nerv-device|password|sifre|şifre|key|anahtar)("?\s*[:=]\s*"?)[^\s",}]+/gi, '$1$2***');
+  let kod = null;
+  try { kod = JSON.parse(body)?.code || null; } catch { /* JSON degil */ }
+  return { status, path: yol, body: govde.slice(0, 200), code: kod };
+}
+
+/**
+ * Hatadan sonra ne kadar beklenecek. 5xx ve ag hatalarinda en az 5 sn'den baslayip ikiye katlanir (en cok 5 dk);
+ * Cloudflare gunluk siniri (503 kota) doluysa 15 dk. Boylece sorunlu sunucu daha da yorulmaz.
+ */
+export function nextWait(prev, e = {}) {
+  if (e.status === 503 && e.code === 'kota') return 15 * 60_000;
+  if (!e.status || e.status >= 500 || e.status === 429) return Math.min(Math.max(prev * 2, 5_000), 5 * 60_000);
+  return Math.min(Math.max(prev * 2, 2_000), 30_000);
 }
 
 async function main(argv) {
@@ -572,9 +599,9 @@ async function main(argv) {
         await call(cfg, '/api/pc/result', { id: c.id, do: c.action?.do, ok, message }).catch(() => {});
       }
     } catch (e) {
-      log({ olay: 'hata', message: e.message });
+      log({ olay: 'hata', message: e.message, ...(e.status ? { durum: e.status, yol: e.path, govde: e.body } : {}) });
       if (e.fatal) process.exit(2);
-      wait = Math.min(wait * 2, 30000); // ag yoksa yavasla
+      wait = nextWait(wait, e); // sunucu ya da ag sorunu: artan bekleme
     }
     await new Promise((r) => setTimeout(r, wait));
   }
