@@ -1,5 +1,14 @@
 # Değişiklikler
 
+## 1.3.1 — Tarayıcı sözleri hiçbir zaman Claude'a gitmez
+- **Neden:** 1.3.0'da tarayıcı komutu yalnızca yardımcı "ekransız tarayıcım var" derse tarayıcıya gidiyordu. Yardımcı henüz güncellenmemişse söz eski yola, köprü modunda Claude'a düşüyordu. Claude da "baslat.bat'ı çalıştır" gibi yanlış bir öneri yapıyordu.
+- Artık tarayıcı sözleri Claude'a ya da modele gitmiyor. Nerv durumu kısaca söylüyor:
+  - Yardımcı eskiyse: "Bulut yardımcısı eski sürüm (…), Ayarlar'da Yardımcıyı güncelle'ye bas."
+  - Makine bağlı değilse bunu söylüyor.
+  - Masaüstü kipindeki makinede sayfa doğrudan o makinenin ekranında açılıyor.
+- Daha çok söyleyiş anlaşılıyor: "YouTube'dan lofi aç", "YouTube'a gir ve lofi aç", "bana YouTube'da lofi açar mısın", "YouTube üzerinden …", "lofi aç YouTube'dan".
+- Köprüdeki Claude'a kural eklendi: Adil'e betik ya da .bat çalıştırmasını, yardımcıyı başka oturumda ya da yönetici olarak başlatmasını, güvenlik, izin ya da görev ayarı değiştirmesini önermez; yapamadığını tek cümleyle söyler. Bu kural yardımcıda olduğu için yardımcı 1.3.1'e güncellenmeli.
+
 ## 1.3.0 — Sunucuda ekransız tarayıcı: "Nerv YouTube'a gir"
 - **Telefondan sunucuda gezinme.** Nerv şu sözleri anlıyor: "YouTube'a gir", "YouTube'da X aç" (ilk videoyu açar), "Google'da X ara", "X sitesine gir", "ornek.com'u aç", "ikinciye tıkla", "abone ol yazana tıkla", "aşağı in", "geri dön", "ekranı göster", "sayfada ne yazıyor", "tarayıcıyı kapat". Köprü modu açıkken de çalışır.
   - Sayfa etkin makinede, ekransız Edge ya da Chrome'da açılır. Ek indirme yok; tarayıcı yardımcının içinden açılır, yeni zamanlanmış görev yok. 10 dk boşta kalınca kapanır.

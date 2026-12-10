@@ -50,6 +50,12 @@ test('sesli tarayici komutlari ayristirilir', () => {
     'Nerv sayfada ne yazıyor': { op: 'oku' },
     'Nerv tarayıcıyı sına': { op: 'sina' },
     'Nerv tarayıcıyı kapat': { op: 'kapat' },
+    "Nerv YouTube'dan lofi aç": { op: 'ara', site: 'youtube', q: 'lofi', open: true },
+    "Nerv YouTube'a gir ve lofi aç": { op: 'ara', site: 'youtube', q: 'lofi', open: true },
+    "Nerv bana YouTube'da lofi açar mısın": { op: 'ara', site: 'youtube', q: 'lofi', open: true },
+    'Nerv YouTube üzerinden lofi aç': { op: 'ara', site: 'youtube', q: 'lofi', open: true },
+    "Nerv lofi aç YouTube'dan": { op: 'ara', site: 'youtube', q: 'lofi', open: true },
+    "Nerv YouTube'u aç": { op: 'git', url: 'https://www.youtube.com/' },
   };
   for (const [t, want] of Object.entries(cases)) assert.deepEqual(browserIntent(t), want, t);
   for (const t of ["Nerv Nerv'e gir", 'Nerv trendyol panelini aç', 'Nerv hava nasıl', 'Nerv ışığı aç', 'Nerv kapıyı aç', "Nerv excel'i aç", 'Nerv saat kaç', "Nerv Claude'a sor: siteyi aç", 'Nerv köprü modunu aç']) {
@@ -169,19 +175,30 @@ test('sayfa metni beyne VERI olarak, talimat degil diye isaretli verilir', () =>
   assert.equal(browserContext({ ok: true, at: Date.now() - 60 * 60_000, url: 'https://a.com/', text: 'x' }), '', 'eski sayfa eklenmez');
 });
 
-test('masaustu PC (gorunur kip): eski yol, komut tarayiciya gitmez', async () => {
+test('masaustu PC (gorunur kip): sayfa o makinenin ekraninda acilir, modele/Claude\'a gitmez', async () => {
   const env = setup();
   const key = await serverDevice(env, 'gorunur');
-  const real = globalThis.fetch;
-  globalThis.fetch = async (u) => (String(u).endsWith('/models') ? Response.json({ data: [{ id: 'llama-3.3-70b-versatile' }] }) : Response.json({ choices: [{ message: { content: 'Tamam.' } }] }));
-  try {
-    const r = await env.j('/api/chat', { method: 'POST', body: { text: "Nerv YouTube'a gir" } });
-    assert.ok(!(r.actions || []).some((a) => a.type === 'browser'));
-    const { commands } = await env.j('/api/pc/poll', { device: key });
-    assert.ok(!commands.some((c) => c.action?.do === 'tarayici'));
-    const s = await env.j('/api/chat', { method: 'POST', body: { text: 'Nerv tarayıcıyı sına' } });
-    assert.match(s.reply, /ekransız tarayıcı yok/);
-  } finally { globalThis.fetch = real; }
+  const r = await env.j('/api/chat', { method: 'POST', body: { text: "Nerv YouTube'da lofi aç" } });
+  assert.match(r.reply, /ekranında açıyorum/);
+  assert.ok(!(r.actions || []).some((a) => a.type === 'browser'));
+  const { commands } = await env.j('/api/pc/poll', { device: key });
+  assert.deepEqual(commands.map((c) => c.action), [{ do: 'url', url: 'https://www.youtube.com/results?search_query=lofi' }]);
+  const t = await env.j('/api/chat', { method: 'POST', body: { text: 'Nerv ikinciye tıkla' } });
+  assert.match(t.reply, /masaüstü kipinde/);
+  const s = await env.j('/api/chat', { method: 'POST', body: { text: 'Nerv tarayıcıyı sına' } });
+  assert.match(s.reply, /masaüstü kipinde/);
+});
+
+test('eski yardimci (tarayici bildirmiyor): kopru modunda bile Claude\'a gitmez, guncelle der', async () => {
+  const env = setup();
+  const { key } = await env.j('/api/pc/pair', { method: 'POST', body: { name: 'Bulut' } });
+  await env.call('/api/pc/hello', { method: 'POST', device: key, body: { bridge: { dir: 'Nerv Kopru', ready: true, version: '1.2.4' } } });
+  env.data.set('bridge:set', { mode: true, memory: false });
+  const r = await env.j('/api/chat', { method: 'POST', body: { text: "Nerv YouTube'da lofi aç" } });
+  assert.match(r.reply, /Bulut yardımcısı eski sürüm \(1\.2\.4\).*Yardımcıyı güncelle/);
+  const { commands } = await env.j('/api/pc/poll', { device: key });
+  assert.equal(commands.length, 0, 'ne Claude sorusu ne tarayici komutu');
+  assert.equal(env.data.get('bridge:job'), undefined);
 });
 
 test('kopru modu acikken de tarayici komutu tarayiciya gider', async () => {
@@ -193,4 +210,10 @@ test('kopru modu acikken de tarayici komutu tarayiciya gider', async () => {
   const { commands } = await env.j('/api/pc/poll', { device: key });
   assert.equal(commands[0].action.op, 'tikla');
   assert.equal(commands[0].action.n, 2);
+});
+
+test('kopru talimati: Claude bat calistirmayi, baska oturum/yonetici, guvenlik ayari onermez', async () => {
+  const k = await import('../desktop/kopru.mjs');
+  const sys = (a) => a[a.indexOf('--append-system-prompt') + 1];
+  assert.match(sys(k.claudeArgs({ prompt: 'x' })), /asla bir betik ya da \.bat çalıştırmasını/);
 });

@@ -28,7 +28,7 @@ import { applyUpdate } from './guncelle.mjs';
 import { createDev } from './gelistir.mjs';
 
 /** Yardimcinin surumu: Nerv Ayarlar'da gosterilir, yenisi varsa "Yardimciyi guncelle" cikar. */
-export const HELPER_VERSION = '1.3.0';
+export const HELPER_VERSION = '1.3.1';
 
 export const HOME_DIR = process.env.NERV_PC_DIR || path.join(process.env.LOCALAPPDATA || os.homedir(), 'NervPC');
 const CONFIG = path.join(HOME_DIR, 'config.json');

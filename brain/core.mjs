@@ -18,7 +18,7 @@ import { BridgeError, bridgeSettings, saveBridgeSettings, bridgeStatus, startBri
 import { KbError, getPending, setPending, kbContext, kbStatus, kbSettings, saveKbSettings, addItem, updateItem, addDoc, updateDoc, removeEntry, clearKb, exportKb, loadKb, docText } from './knowledge.mjs';
 import { voiceCut, speakable, DETAIL_RE } from './voicecut.mjs';
 import { fastReply } from './fastpath.mjs';
-import { browserIntent, headlessBrowser, browserHello, saveBrowserResult, browserState, browserShot, browserContext, nowSay } from './tarayici.mjs';
+import { browserIntent, browserHello, saveBrowserResult, browserState, browserShot, browserContext, nowSay } from './tarayici.mjs';
 
 const GROQ_BASE = () => globalThis.process?.env?.NERV_GROQ_BASE || 'https://api.groq.com/openai/v1';
 const HISTORY_TURNS = 40; // saklanan son mesaj sayisi
@@ -945,17 +945,21 @@ async function converse(store, config, text, memory, screens = 1, { followUp = f
 async function browserTurn(store, text, history) {
   const it = browserIntent(text);
   if (!it) return null;
+  // Tarayici sozu hicbir durumda kopruye (Claude'a) ya da modele gitmez: Nerv kisa ve dogru cevap verir
   const dev = await activeDevice(store);
-  if (!headlessBrowser(dev)) {
-    if (it.op !== 'sina') return null;
-    const say = 'Etkin makinede ekransız tarayıcı yok. Sunucudaki yardımcı 1.3.0 ya da üstü olmalı ve Ayarlar\'da etkin makine olarak seçilmeli.';
-    await saveTurn(store, history, text, say);
-    return { reply: say, rest: say, actions: [], notice: null, timing: { model: 0, tier: 'aninda' } };
-  }
   let say;
   const actions = [];
-  if (!isOnline(dev)) say = `${dev.name} şu an bağlı değil; tarayıcı komutunu gönderemedim.`;
-  else {
+  const mode = dev?.bridge?.browser?.mode;
+  if (!dev) say = 'Bağlı bir bilgisayar yardımcısı yok; Ayarlar\'dan bir makine eşleştir.';
+  else if (!isOnline(dev)) say = `${dev.name} şu an bağlı değil; tarayıcı komutunu gönderemedim.`;
+  else if (!mode) say = `${dev.name} yardımcısı eski sürüm${dev.bridge?.version ? ` (${dev.bridge.version})` : ''}, tarayıcıyı süremiyor. Ayarlar'da "Yardımcıyı güncelle"ye bas, sonra tekrar söyle.`;
+  else if (mode !== 'ekransiz') {
+    // Masaustu (gorunur oturum): eski davranis, sayfa o makinenin ekraninda acilir
+    const url = visibleUrl(it);
+    if (it.op === 'sina') say = `${dev.name} masaüstü kipinde; ekransız tarayıcı yalnızca sunucu görevinde çalışır. Sayfalar bu makinenin ekranında açılır.`;
+    else if (!url) say = `${dev.name} masaüstü kipinde: sayfayı ekranında açabilirim ama tıklama ve kaydırmayı orada sen yaparsın.`;
+    else { await queuePc(store, [{ do: 'url', url }]); say = `${dev.name} ekranında açıyorum.`; }
+  } else {
     const req = Math.random().toString(36).slice(2, 12);
     await queuePc(store, [{ do: 'tarayici', req, ...it }]);
     say = nowSay(it.op);
@@ -963,6 +967,14 @@ async function browserTurn(store, text, history) {
   }
   await saveTurn(store, history, text, say);
   return { reply: say, rest: say, actions, notice: null, timing: { model: 0, tier: 'aninda' } };
+}
+
+/** Gorunur kipte acilacak adres (yalnizca sayfa acma ve arama). */
+function visibleUrl(it) {
+  if (it.op === 'git') return it.url;
+  if (it.op === 'ara' && it.site === 'youtube') return `https://www.youtube.com/results?search_query=${encodeURIComponent(it.q)}`;
+  if (it.op === 'ara') return `https://www.google.com/search?q=${encodeURIComponent(it.q)}`;
+  return null;
 }
 
 const STORE_RE = /(?:^|[^\p{L}])(?:trendyol|ma[ğg]aza)/iu;

@@ -45,14 +45,19 @@ export function browserIntent(text) {
   if (ord) return { op: 'tikla', n: ORD[ord[1]] };
 
   // YouTube'da X ac / ara / oynat / izle
-  const yt = raw.match(/you\s?tube\S*\s+(.+?)\s+(?:a[çc]|ara|oynat|izle|bul|[çc]al|g[öo]ster)\w*\W*$/iu);
-  if (yt && /^you\s?tube(?:'?d[ae]|'?ta|'?te)\b/iu.test(raw.slice(yt.index))) {
-    const q = clean(yt[1].replace(/^(?:bana\s+)?/iu, ''));
-    if (q) return { op: 'ara', site: 'youtube', q, open: !/\bara\w*\W*$/iu.test(raw) };
+  // YouTube'da / YouTube'dan / YouTube'a gir (ve) / YouTube uzerinden X ac|ara|oynat|izle|cal (+ "ar misin", "-sana")
+  const POLITE = String.raw`(?:\s*(?:m[ıi]s[ıi]n|misin|musun|mısın|l[üu]tfen|bakal[ıi]m|ver))*`;
+  const VERB = String.raw`(a[çc]|ara|arat|oynat|izle|bul|[çc]al|g[öo]ster|getir|koy)[\p{L}]*${POLITE}`;
+  const YT = String.raw`you\s?tube(?:['’]?(?:d[ae]n?|t[ae]n?|y[ae]|[ae]|u|[ıi]|n[ıi]n))?`;
+  const ytm = raw.match(new RegExp(String.raw`(?:^|\s)${YT}(?:\s+(?:gir|git|a[çc])\w*(?:\s+ve)?|\s+[üu]zerinden|\s+sitesinde)?\s+(.+?)\s+${VERB}\W*$`, 'iu'));
+  const after = (m) => (m ? clean(m.replace(/^(?:bana|bize|şunu|şöyle\s+bir)\s+/iu, '').replace(/(?:['’][\p{L}]*|(?<=\p{L}{3})(?:n|y)[ıiuü])$/u, '')) : '');
+  if (ytm) {
+    const q = after(ytm[1]);
+    if (q && !/^(?:sayfas[ıi]n[ıi]|siteyi|sitesini)$/iu.test(q)) return { op: 'ara', site: 'youtube', q, open: !/^ara/iu.test(ascii(ytm[2])) };
   }
-  // "X'i YouTube'da ac"
-  const yt2 = raw.match(/^(.+?)\s+you\s?tube(?:'?d[ae]|'?ta|'?te)\s+(?:a[çc]|ara|oynat|izle|bul|[çc]al)\w*\W*$/iu);
-  if (yt2) { const q = clean(yt2[1].replace(new RegExp(`${SUFFIX}$`, 'u'), '')); if (q) return { op: 'ara', site: 'youtube', q, open: !/\bara\w*\W*$/iu.test(raw) }; }
+  // "X'i YouTube'da ac", "X ac YouTube'dan"
+  const yt2 = raw.match(new RegExp(String.raw`^(?:bana\s+)?(.+?)\s+${YT}\s+${VERB}\W*$`, 'iu')) || raw.match(new RegExp(String.raw`^(?:bana\s+)?(.+?)\s+${VERB}\s+${YT}\W*$`, 'iu'));
+  if (yt2) { const q = after(yt2[1]); if (q) return { op: 'ara', site: 'youtube', q, open: !/^ara/iu.test(ascii(yt2[2])) }; }
 
   // Google'da / internette / webde X ara
   const g = raw.match(/(?:google|gugıl|internet|web|bing)\S*\s+(.+?)\s+(?:ara|arat|bul)\w*\W*$/iu) || raw.match(/^(.+?)\s+(?:google|internet|web)\S*\s+(?:ara|arat|bul)\w*\W*$/iu);
@@ -85,7 +90,7 @@ export function headlessBrowser(dev) {
   return dev?.bridge?.browser?.mode === 'ekransiz';
 }
 
-export function browserHello(b = {}) {
+export function browserHello(b) {
   if (!b || typeof b !== 'object') return undefined;
   return { mode: b.mode === 'ekransiz' ? 'ekransiz' : 'gorunur', found: b.found ? String(b.found).replace(/[^a-z]/gi, '').slice(0, 12) : null };
 }

@@ -73,6 +73,7 @@ export function claudeWorkArgs({ prompt, resume = null, memory = '', workDirs = 
   }
   const sys = ['Bu istek Adil\'in sesli asistanı Nerv üzerinden geliyor. Türkçe cevap ver.',
     'Sesli asistan üzerinden konuşuyorsun: cevabın ilk bir iki cümlesi (en çok ~30 kelime) sesli okunur; orada yalnızca sonucu söyle. Araç çıktısı, dosya yolu, kod ve liste ilk cümlelerde olmasın. Ayrıntıyı yalnızca istenirse ya da gerçekten gerekiyorsa sonra yaz; "ayrıntı panelde" gibi bir şey söyleme.',
+    'Web sayfası ve YouTube açmayı Nerv kendi tarayıcısıyla yapar. Adil\'e asla bir betik ya da .bat çalıştırmasını, yardımcıyı başka oturumda ya da yönetici olarak başlatmasını, güvenlik, izin ya da görev ayarı değiştirmesini önerme; bir şeyi yapamıyorsan bunu tek cümleyle söyle.',
     'İş modundasın: çalışma klasörlerinde dosya oluşturup düzenleyebilirsin. Komut çalıştırma, klasör dışına yazma, silme, üzerine yazma, gönderme ve yayınlama Adil\'in onayına gider; reddedilirse başka yoldan aynı işi yapmaya çalışma, Adil\'e söyle.',
     beyinDir ? beyinNote(beyinDir, true) : '',
     memory ? `\nNerv hafıza özeti (Adil hakkında):\n${String(memory).slice(0, 8000)}` : ''].join('\n');
@@ -134,6 +135,7 @@ export function claudeArgs({ prompt, resume = null, memory = '', web = false, ma
   }
   const sys = ['Bu soru Adil\'in sesli asistanı Nerv üzerinden geliyor. Türkçe cevap ver.',
     'Sesli asistan üzerinden konuşuyorsun: cevabın ilk bir iki cümlesi (en çok ~30 kelime) sesli okunur; orada yalnızca sonucu söyle. Araç çıktısı, dosya yolu, kod ve liste ilk cümlelerde olmasın. Ayrıntıyı yalnızca istenirse ya da gerçekten gerekiyorsa sonra yaz; "ayrıntı panelde" gibi bir şey söyleme.',
+    'Web sayfası ve YouTube açmayı Nerv kendi tarayıcısıyla yapar. Adil\'e asla bir betik ya da .bat çalıştırmasını, yardımcıyı başka oturumda ya da yönetici olarak başlatmasını, güvenlik, izin ya da görev ayarı değiştirmesini önerme; bir şeyi yapamıyorsan bunu tek cümleyle söyle.',
     'Yalnızca okuyabilirsin; dosya değiştirme ya da komut çalıştırma isteme.',
     beyinDir ? beyinNote(beyinDir, false) : '',
     memory ? `\nNerv hafıza özeti (Adil hakkında):\n${String(memory).slice(0, 8000)}` : ''].join('\n');
