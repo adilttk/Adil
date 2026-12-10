@@ -50,7 +50,8 @@ foreach ($f in $liste) {
 Write-Host 'Tum dosyalar dogrulandi.'
 if ($Kuru) { Write-Host 'Kuru calisma: hicbir sey yazilmadi.'; return }
 
-# 2) Yedekle ve yaz (klasor ACL'si kalitimla gecer; yonetici yazsa da yardimcinin kullanicisi okuyup yazabilir)
+# 2) Yedekle ve yaz. Dosyalar hedef klasorun ICINDE olusturulur (gecici .yeni dahil) ve ayni klasorde yeniden
+#    adlandirilir; baska klasorden tasima yapilmaz, boylece ACL hedef klasorden kalitimla gelir.
 $yedek = Join-Path $hedef 'onceki'
 New-Item -ItemType Directory -Force $yedek | Out-Null
 foreach ($ad in $inen.Keys) {
@@ -60,6 +61,9 @@ foreach ($ad in $inen.Keys) {
   Move-Item "$yol.yeni" $yol -Force
 }
 Write-Host "Yazildi: $($inen.Keys -join ', ')"
+# Yalniz NervPC klasorunde kalitimla gelen izinleri geri yukle (yonetici yazsa da yardimcinin kullanicisi erissin)
+& icacls.exe $hedef /reset /T /Q | Out-Null
+if ($LASTEXITCODE -ne 0) { Write-Warning "icacls izinleri sifirlayamadi (kod $LASTEXITCODE); devam ediliyor." } else { Write-Host 'Izinler klasorden kalitimla yeniden uygulandi.' }
 
 # 3) Calisan yardimciyi kapat (yalnizca bu klasordeki nerv-pc.mjs); gorevin dongusu yeniden baslatir
 $kalip = (Join-Path $hedef 'nerv-pc.mjs')
