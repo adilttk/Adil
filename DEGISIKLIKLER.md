@@ -1,5 +1,18 @@
 # Değişiklikler
 
+## 1.3.2 — Eski yardımcılar yeniden güncellenebiliyor
+- **Neden:** Yardımcı 1.0–1.3.1'in güncelleyicisi, sitedeki listede tanımadığı bir dosya adı görünce güncellemeyi tümden reddediyordu. 1.2.2'de listeye `servis.bat` eklendi; o günden beri 1.2.1 ve öncesi hiç güncellenemiyordu. Ayarlar'daki hata buydu: "Listede bilinmeyen dosya var: servis.bat".
+- **Düzeltme:** `/yardimci/manifest.json` artık yalnızca 1.0'dan beri herkesin tanıdığı 8 dosyayı içeriyor. Kalanlar (`gelistir.mjs`, `servis.bat`) `/yardimci/manifest-2.json`'da; yeni yardımcı bunları açılışta kendisi alıyor.
+  - Yeni güncelleyici bilinmeyen adı tümden reddetmiyor, bir kurala bakıyor: yalnızca düz ad (klasör ve `..` yok) ve güvenli uzantılar (.mjs, .js, .json, .bat, .cmd, .ps1, .md, .txt) kabul ediliyor. Program uzantıları (.exe, .dll vb.) reddediliyor.
+- **Gerçek deneme:** git'ten 1.0.0, 1.2.0, 1.2.1, 1.2.4 ve 1.3.1 yardımcıları geçici klasöre kuruldu. Sunucudaki görevi taklit eden bir döngü içinde yerel sahte Nerv'den güncellendiler. Hepsi 1.3.2'ye geçti, ekransız tarayıcıyı (oturum 0) bildirdi ve ikinci listeyi tamamladı (`npm run e2e:guncelleme`).
+- **Ekransız algılama** artık Windows oturum kimliğine bakıyor (0 = servis, masaüstü yok). `SESSIONNAME` ortam değişkeni yanıltabiliyordu.
+- **Görev döngüsünde tek kopya:** Görevin döngüsü ikinci bir kopya başlatırsa o kopya artık 10 sn'de bir "zaten çalışıyor" diye çıkıp günlüğü doldurmuyor; yedekte bekliyor.
+  - Güncellemeden sonra yeni süreç, döngü yoksa 45 sn sonra kendisi devralıyor.
+- **"Tarayıcı sınav / sınama / testi / test et"** de sınamayı başlatıyor.
+- **Daha açık durum cümlesi:** "Bulut yardımcısı 1.2.4; tarayıcı için 1.3 ya da üstü gerek…" ya da "Bulut 1.3.2 masaüstü kipinde, oturum 2…".
+- Ayarlar'da sürümü bilinmeyen yardımcı "sürüm bilinmiyor (eski)" olarak görünüyor ve güncelleme düğmesi kapanmıyor. Güncelleme hataları insan diliyle yazılıyor.
+- **Elle güncelleme:** başka kullanıcının yardımcısı için SHA doğrulamalı tek satırlık PowerShell komutu eklendi (`KOPRU-KURULUM.md › Elle güncelleme`).
+
 ## 1.3.1 — Tarayıcı sözleri hiçbir zaman Claude'a gitmez
 - **Neden:** 1.3.0'da tarayıcı komutu yalnızca yardımcı "ekransız tarayıcım var" derse tarayıcıya gidiyordu. Yardımcı henüz güncellenmemişse söz eski yola, köprü modunda Claude'a düşüyordu. Claude da "baslat.bat'ı çalıştır" gibi yanlış bir öneri yapıyordu.
 - Artık tarayıcı sözleri Claude'a ya da modele gitmiyor. Nerv durumu kısaca söylüyor:

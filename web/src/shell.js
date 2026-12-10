@@ -128,14 +128,11 @@ export async function showHelperUpdate($, api) {
   try {
     const [m, b] = await Promise.all([fetch('/yardimci/manifest.json', { cache: 'no-store' }).then((r) => r.json()), api('/api/bridge')]);
     if (!b.paired) { info.textContent = `Sitedeki sürüm ${m.version}. Eşleşmiş makine yok.`; return; }
-    const have = b.version || 'eski (1.0 öncesi)';
+    const have = b.version || 'sürüm bilinmiyor (eski)';
     if (!b.online) { info.textContent = `${b.device}: ${have} · sitede ${m.version}. Makine çevrimdışı; açıkken güncellenir.`; return; }
     if (!b.version) {
-      info.textContent = `${b.device}: ${have} · sitede ${m.version}. Bu sürüm düğmeyle güncellenemez: sunucuda bir kez guncelle.bat çalıştır (KOPRU-KURULUM.md › Güncelleme).`;
-      return;
-    }
-    if (!newer(m.version, b.version)) { info.textContent = `${b.device}: ${b.version} · güncel.`; return; }
-    info.textContent = `${b.device}: ${b.version} · yeni sürüm ${m.version} var.`;
+      info.textContent = `${b.device}: ${have} · sitede ${m.version}. Düğmeyle dene; sonuç aşağıdaki günlükte görünür. Olmazsa sunucuda elle güncelleme komutunu çalıştır (KOPRU-KURULUM.md › Elle güncelleme).`;
+    } else if (!newer(m.version, b.version)) { info.textContent = `${b.device}: ${b.version} · güncel.`; return; } else info.textContent = `${b.device}: ${b.version} · yeni sürüm ${m.version} var.`;
     btn.hidden = false;
     btn.onclick = async () => {
       btn.disabled = true;

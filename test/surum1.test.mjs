@@ -177,15 +177,15 @@ test('guncelleme: hepsi SHA-256 ile dogrulanir, eskiler yedeklenir; biri tutmazs
     assert.equal(fs.readFileSync(path.join(dir, 'nerv-pc.mjs'), 'utf8'), '// yeni yardimci');
     assert.equal(fs.readFileSync(path.join(dir, 'onceki', 'nerv-pc.mjs'), 'utf8'), '// eski');
     // 3) listede bilinmeyen dosya adi reddedilir
-    assert.throws(() => checkManifest({ version: '1', files: [{ name: '../../Windows/x.exe', sha256: 'a'.repeat(64) }] }), /bilinmeyen/);
+    assert.throws(() => checkManifest({ version: '1', files: [{ name: '../../Windows/x.exe', sha256: 'a'.repeat(64) }] }), /güvenli olmayan/);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
 
 test('surum ve yazilar: surum 1.0, karsilastirma, tek cumlelik hatalar, ayar arama, durum satiri', () => {
-  assert.equal(VERSION, '1.3.1');
-  assert.equal(HELPER_VERSION, '1.3.1');
+  assert.equal(VERSION, '1.3.2');
+  assert.equal(HELPER_VERSION, '1.3.2');
   for (const f of HELPER_FILES) assert.ok(fs.existsSync(path.join('desktop', f)), f);
   for (const [a, b] of [['1.0.1', '1.0.0'], ['1.0.0', '1.0.0'], ['0.9', '1.0'], ['1.10.0', '1.9.9']]) assert.equal(webNewer(a, b), newer(a, b), `${a} ${b}`);
   assert.equal(newer('1.10.0', '1.9.9'), true);

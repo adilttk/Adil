@@ -32,7 +32,8 @@ export function browserIntent(text) {
   const t = raw.toLocaleLowerCase('tr');
   const a = ascii(raw).replace(/['’]/g, "'");
   if (/(panel|ayar|claude|klod|k[öo]pr[üu])/iu.test(t)) return null;
-  if (/taray[ıi]c[ıi]\S*\s+(s[ıi]na|test\s+et|dene|kontrol\s+et)/iu.test(t)) return { op: 'sina' };
+  // Konusma tanima "sına"yi "sınav", "sınama" diye yazabilir
+  if (/taray[ıi]c[ıi]\S*\s+(s[ıi]na\S*|s[ıi]nav\S*|test(?:\s+et)?\S*|dene\S*|kontrol\s+et\S*|deneme\S*)\W*$/iu.test(t) || /^taray[ıi]c[ıi]\s+(testi|s[ıi]nav[ıi]?|s[ıi]namas[ıi])\W*$/iu.test(t)) return { op: 'sina' };
   if (/(taray[ıi]c[ıi]\S*|sekme\S*|sayfa\S*)\s+kapat/iu.test(t)) return { op: 'kapat' };
   if (/^(ekran[ıi]?\s+(g[öo]ster|g[öo]r[üu]nt[üu]s[üu])|ekran\s+g[öo]r[üu]nt[üu]s[üu]\s+(al|at|g[öo]nder|g[öo]ster)|(ekranda|sayfada|tarayıcıda)\s+ne\s+(var|g[öo]r[üu]n[üu]yor)|ne\s+g[öo]r[üu]n[üu]yor)\W*$/iu.test(t)) return { op: 'ekran' };
   if (/^(geri\s+(d[öo]n|git|gel)|[öo]nceki\s+sayfa(ya)?(\s+(d[öo]n|git))?)\W*$/iu.test(t)) return { op: 'geri' };
@@ -92,7 +93,7 @@ export function headlessBrowser(dev) {
 
 export function browserHello(b) {
   if (!b || typeof b !== 'object') return undefined;
-  return { mode: b.mode === 'ekransiz' ? 'ekransiz' : 'gorunur', found: b.found ? String(b.found).replace(/[^a-z]/gi, '').slice(0, 12) : null };
+  return { mode: b.mode === 'ekransiz' ? 'ekransiz' : 'gorunur', found: b.found ? String(b.found).replace(/[^a-z]/gi, '').slice(0, 12) : null, ...(Number.isInteger(b.session) && b.session >= 0 && b.session < 1e6 ? { session: b.session } : {}) };
 }
 
 /** Yardimcidan gelen sonucu saklar; goruntu son SHOT_SLOTS yuvaya donusumlu yazilir. */

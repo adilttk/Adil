@@ -2,7 +2,7 @@
 import { build } from 'esbuild';
 import { cp, mkdir, rm, readFile, writeFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
-import { HELPER_FILES } from '../desktop/guncelle.mjs';
+import { CORE_FILES, EXTRA_FILES } from '../desktop/guncelle.mjs';
 
 const out = 'dist';
 const BUILD = `${Date.now().toString(36)}-${createHash('sha256').update(String(Math.random())).digest('hex').slice(0, 6)}`;
@@ -39,12 +39,19 @@ for (const f of ['ort-wasm-simd-threaded.wasm', 'ort-wasm-simd-threaded.mjs']) a
 // Yardimci guncellemesi: dosyalar Nerv'in kendi sitesinden SHA-256 listesiyle sunulur
 await mkdir(`${out}/yardimci`, { recursive: true });
 const helperVersion = (await readFile('desktop/nerv-pc.mjs', 'utf8')).match(/HELPER_VERSION = '([^']+)'/)[1];
-const files = [];
-for (const name of HELPER_FILES) {
+// manifest.json yalnizca CORE_FILES (eski guncelleyicilerin tanidigi adlar); gerisi manifest-2.json'da
+const entry = async (name) => {
   const buf = await readFile(`desktop/${name}`);
   await writeFile(`${out}/yardimci/${name}`, buf);
-  files.push({ name, sha256: createHash('sha256').update(buf).digest('hex'), size: buf.length });
-}
+  return { name, sha256: createHash('sha256').update(buf).digest('hex'), size: buf.length };
+};
+const files = [];
+for (const name of CORE_FILES) files.push(await entry(name));
+const extra = [];
+for (const name of EXTRA_FILES) extra.push(await entry(name));
 await writeFile(`${out}/yardimci/manifest.json`, JSON.stringify({ version: helperVersion, files }, null, 2));
-console.log(`yardimci ${helperVersion}: ${files.length} dosya`);
+await writeFile(`${out}/yardimci/manifest-2.json`, JSON.stringify({ version: helperVersion, files: extra }, null, 2));
+// Elle guncelleme betigi (sunucuda tek satirla): listede degil, yalnizca indirilir
+await cp('desktop/elle-guncelle.ps1', `${out}/yardimci/elle-guncelle.ps1`);
+console.log(`yardimci ${helperVersion}: ${files.length} + ${extra.length} dosya`);
 console.log('dist hazir');

@@ -12,6 +12,25 @@ import { fileURLToPath } from 'node:url';
 
 /** Guncellenebilen dosyalar: listede olmayan isim asla yazilmaz. */
 export const HELPER_FILES = ['nerv-pc.mjs', 'kopru.mjs', 'izin.mjs', 'izin-mcp.mjs', 'guncelle.mjs', 'gelistir.mjs', 'baslat.bat', 'durdur.bat', 'guncelle.bat', 'servis.bat'];
+// /yardimci/manifest.json YALNIZCA bu dosyalari icerir: yardimci 1.0-1.3.1'in guncelleyicisi listede bilmedigi
+// bir ad gorunce guncellemeyi tumden reddeder. Bu liste hicbir zaman BUYUMEZ ve kuculmez.
+// Digerleri /yardimci/manifest-2.json'dadir; yeni yardimci onlari kendisi alir.
+export const CORE_FILES = ['nerv-pc.mjs', 'kopru.mjs', 'izin.mjs', 'izin-mcp.mjs', 'guncelle.mjs', 'baslat.bat', 'durdur.bat', 'guncelle.bat'];
+export const EXTRA_FILES = HELPER_FILES.filter((f) => !CORE_FILES.includes(f));
+
+/**
+ * Listedeki dosya adi kabul edilir mi? (Yeni dosyalar bilinmese de: SHA'li listeden, ayni siteden.)
+ * Kural: yalniz duz dosya adi (klasor, ".." ve "/" "\\" ":" yok), noktayla baslamaz, en cok 60 karakter,
+ * uzanti yalniz .mjs .js .json .bat .cmd .ps1 .md .txt. Program/kutuphane uzantilari (.exe .dll .msi .scr .com
+ * .lnk vb.) ve Windows aygit adlari (con, nul, aux, prn, com1, lpt1) kabul edilmez.
+ */
+export function safeHelperName(name) {
+  const n = String(name || '');
+  if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,59}$/.test(n) || n.includes('..')) return false;
+  if (!/\.(mjs|js|json|bat|cmd|ps1|md|txt)$/i.test(n)) return false;
+  if (/^(con|nul|aux|prn|com\d|lpt\d)(\.|$)/i.test(n)) return false;
+  return !['config.json', 'manifest.json'].includes(n.toLowerCase());
+}
 export const sha256 = (buf) => createHash('sha256').update(buf).digest('hex');
 
 /** Surum karsilastirma: "1.0.2" > "1.0.1". */
@@ -24,15 +43,24 @@ export function newer(a, b) {
   return false;
 }
 
-/** Sunucudaki listeyi dogrular: bilinen isimler, 64 haneli ozet. */
-export function checkManifest(m) {
-  if (!m || typeof m !== 'object' || typeof m.version !== 'string' || !Array.isArray(m.files)) throw new Error('Güncelleme listesi bozuk.');
+/** Sunucudaki listeyi dogrular: guvenli adlar, 64 haneli ozet. Bilinmeyen ama guvenli ad atlanmaz, alinir. */
+export function checkManifest(m, { core = true } = {}) {
+  if (!m || typeof m !== 'object' || typeof m.version !== 'string' || !Array.isArray(m.files) || m.files.length > 40) throw new Error('Güncelleme listesi bozuk.');
+  const seen = new Set();
   for (const f of m.files) {
-    if (!HELPER_FILES.includes(f.name)) throw new Error(`Listede bilinmeyen dosya var: ${String(f.name).slice(0, 40)}`);
+    if (!safeHelperName(f?.name)) throw new Error(`Listede güvenli olmayan dosya adı var: ${String(f?.name).slice(0, 40)}`);
+    if (seen.has(f.name.toLowerCase())) throw new Error(`Listede aynı dosya iki kez var: ${f.name}`);
+    seen.add(f.name.toLowerCase());
     if (!/^[0-9a-f]{64}$/.test(f.sha256)) throw new Error(`${f.name} için özet bozuk.`);
   }
-  if (!m.files.some((f) => f.name === 'nerv-pc.mjs')) throw new Error('Güncelleme listesinde yardımcı yok.');
+  if (core && !m.files.some((f) => f.name === 'nerv-pc.mjs')) throw new Error('Güncelleme listesinde yardımcı yok.');
   return m;
+}
+
+async function getManifest(fetchImpl, url, opts) {
+  const res = await fetchImpl(url, { cache: 'no-store' });
+  if (!res.ok) return { status: res.status };
+  return { manifest: checkManifest(await res.json(), opts) };
 }
 
 /**
@@ -40,14 +68,22 @@ export function checkManifest(m) {
  * @param {{server:string, dir:string, fetchImpl?:typeof fetch, log?:(e:object)=>void}} o
  * @returns {Promise<{version:string, changed:string[]}>}
  */
-export async function applyUpdate({ server, dir, fetchImpl = fetch, log = () => {} }) {
+export async function applyUpdate({ server, dir, fetchImpl = fetch, log = () => {}, onlyExtra = false, expectVersion = null }) {
   const base = new URL('/yardimci/', server);
-  const res = await fetchImpl(new URL('manifest.json', base), { cache: 'no-store' });
-  if (!res.ok) throw new Error(`Güncelleme listesi alınamadı (${res.status}).`);
-  const manifest = checkManifest(await res.json());
+  const main = await getManifest(fetchImpl, new URL('manifest.json', base));
+  if (!main.manifest) throw new Error(`Güncelleme listesi alınamadı (${main.status}).`);
+  const manifest = main.manifest;
+  if (expectVersion && manifest.version !== expectVersion) return { version: manifest.version, changed: [], skipped: true };
+  // Ikinci liste (cekirdek disindaki dosyalar); ayni surumde degilse ya da yoksa atlanir
+  let files = manifest.files;
+  {
+    const extra = await getManifest(fetchImpl, new URL('manifest-2.json', base), { core: false }).catch((e) => { throw new Error(`İkinci liste: ${e.message}`); });
+    if (extra.manifest && extra.manifest.version === manifest.version) files = [...files, ...extra.manifest.files.filter((f) => !files.some((x) => x.name === f.name))];
+  }
+  if (onlyExtra) files = files.filter((f) => !CORE_FILES.includes(f.name));
   // 1) Hepsi indirilir ve dogrulanir; diske henuz bir sey yazilmaz
   const got = [];
-  for (const f of manifest.files) {
+  for (const f of files) {
     const r = await fetchImpl(new URL(f.name, base), { cache: 'no-store' });
     if (!r.ok) throw new Error(`${f.name} indirilemedi (${r.status}).`);
     const buf = Buffer.from(await r.arrayBuffer());
@@ -61,6 +97,7 @@ export async function applyUpdate({ server, dir, fetchImpl = fetch, log = () => 
   const changed = [];
   for (const { name, buf } of got) {
     const target = path.join(dir, name);
+    if (path.dirname(path.resolve(target)) !== path.resolve(dir)) throw new Error(`${name} kurulum klasörünün dışına çıkıyor.`);
     let old = null;
     try { old = fs.readFileSync(target); } catch { /* yeni dosya */ }
     if (old && sha256(old) === sha256(buf)) continue;

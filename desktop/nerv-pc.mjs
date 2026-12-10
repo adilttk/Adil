@@ -25,10 +25,10 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createBridge, checkWorkDirs, gitBashPath } from './kopru.mjs';
 import { applyUpdate } from './guncelle.mjs';
-import { createDev } from './gelistir.mjs';
+// gelistir.mjs ikinci listededir (eski guncelleyiciler onu tanimaz): acilista tamamlanir, sonra dinamik yuklenir
 
 /** Yardimcinin surumu: Nerv Ayarlar'da gosterilir, yenisi varsa "Yardimciyi guncelle" cikar. */
-export const HELPER_VERSION = '1.3.1';
+export const HELPER_VERSION = '1.3.2';
 
 export const HOME_DIR = process.env.NERV_PC_DIR || path.join(process.env.LOCALAPPDATA || os.homedir(), 'NervPC');
 const CONFIG = path.join(HOME_DIR, 'config.json');
@@ -332,6 +332,7 @@ export const releaseLock = (lock) => new Promise((resolve) => { if (!lock) retur
 
 // servis.bat (sunucuda zamanlanmis gorev) altinda calisirken yeniden baslatmayi o yapar: cikis kodu 3
 export const SERVIS_RESTART_CODE = 3;
+export const YEDEK_BEKLE_MS = Number(process.env.NERV_PC_YEDEK_MS) || 45_000;
 export const underServis = (env = process.env) => env.NERV_PC_SERVIS === '1';
 
 let helperLock = null;
@@ -342,6 +343,12 @@ function restartSelf() {
   // Kilit yeni surec baslamadan birakilir (yenisi ayrica birkac saniye bekleyerek dener)
   if (helperLock) { helperLock.close(); helperLock = null; }
   if (underServis()) return;
+  // Masaustu olmayan oturum (sunucu gorevi): gorevin kendi dongusu de yeniden baslatabilir. Iki kopya
+  // yarismasin diye yedek surec gecikmeli baslar; kilit o arada alinmissa sessizce cikar.
+  if (process.platform === 'win32' && windowsSessionId() === 0) {
+    spawn(process.execPath, [path.join(HOME_DIR, 'nerv-pc.mjs'), 'yedek-baslat'], { detached: true, stdio: 'ignore', cwd: HOME_DIR, windowsHide: true }).unref();
+    return;
+  }
   const bat = path.join(HOME_DIR, 'baslat.bat');
   if (process.platform === 'win32' && fs.existsSync(bat)) {
     spawn('cmd.exe', ['/d', '/c', 'start', '"Nerv PC Yardimcisi"', '/min', `"${bat}"`], { detached: true, stdio: 'ignore', windowsVerbatimArguments: true, cwd: HOME_DIR }).unref();
@@ -1043,10 +1050,32 @@ export function browserPayload(req, op, r) {
 }
 
 /** Bu yardimci ekransiz mi calisiyor (oturum 0'daki zamanlanmis gorev)? Ayar bunu ezer. */
-export function browserMode(cfg = {}, env = process.env, platform = process.platform) {
+/**
+ * Bu surecin Windows oturum kimligi (0 = servis oturumu, masaustu yok). Bilinemezse null.
+ * SESSIONNAME ortam degiskenine guvenilmez: zamanlanmis gorevde, ayni kullanici baska oturumda acikken
+ * kullanici profilinden gelebilir. tasklist yonetici yetkisi istemez.
+ */
+let sessionCache;
+export function windowsSessionId({ platform = process.platform, pid = process.pid, run = (cmd, args) => spawnSync(cmd, args, { windowsHide: true, timeout: 8000, encoding: 'utf8' }).stdout } = {}) {
+  if (platform !== 'win32') return null;
+  if (pid === process.pid && /^\d+$/.test(process.env.NERV_PC_OTURUM_DENEME || '')) return Number(process.env.NERV_PC_OTURUM_DENEME); // yalnizca testler
+  if (sessionCache !== undefined && pid === process.pid) return sessionCache;
+  let id = null;
+  try {
+    const line = String(run('tasklist', ['/FI', `PID eq ${pid}`, '/FO', 'CSV', '/NH']) || '').split(/\r?\n/).find((l) => l.includes(`"${pid}"`));
+    const cols = line ? line.match(/"([^"]*)"/g).map((c) => c.slice(1, -1)) : [];
+    if (cols.length >= 4 && /^\d+$/.test(cols[3])) id = Number(cols[3]);
+  } catch { id = null; }
+  if (pid === process.pid) sessionCache = id;
+  return id;
+}
+
+export function browserMode(cfg = {}, env = process.env, platform = process.platform, session = platform === 'win32' && env === process.env ? windowsSessionId() : null) {
   if (cfg.tarayiciModu === 'ekransiz' || cfg.tarayiciModu === 'gorunur') return cfg.tarayiciModu;
-  if (platform === 'win32' && (env.NERV_PC_SERVIS === '1' || !env.SESSIONNAME)) return 'ekransiz';
-  return 'gorunur';
+  if (platform !== 'win32') return 'gorunur';
+  if (session === 0) return 'ekransiz';
+  if (Number.isInteger(session) && session > 0) return 'gorunur';
+  return env.NERV_PC_SERVIS === '1' || !env.SESSIONNAME ? 'ekransiz' : 'gorunur';
 }
 
 async function main(argv) {
@@ -1151,10 +1180,30 @@ async function main(argv) {
     console.log('Durdurma isteği bırakıldı; yardımcı birkaç saniye içinde kapanır.');
     return;
   }
+  if (cmd === 'yedek-baslat') {
+    // Guncellemeden sonra: dis dongu (zamanlanmis gorev) yardimciyi 10-30 sn icinde baslatmadiysa bu surec devam eder
+    await new Promise((r) => setTimeout(r, YEDEK_BEKLE_MS));
+    const free = await acquireLock(HOME_DIR, { waitMs: 0 });
+    if (!free) { log({ olay: 'yedek-gerekmedi', mesaj: 'Yardımcıyı görevin kendi döngüsü başlattı.' }); return; }
+    await releaseLock(free);
+    log({ olay: 'yedek-baslatti' });
+    return main([]);
+  }
   const dry = cmd === '--kuru';
   const cfg = readConfig();
   if (!cfg?.server || !cfg?.key) throw new Error('Önce eşleştir: node nerv-pc.mjs eslestir <nerv adresi> <cihaz anahtarı>');
   helperLock = await acquireLock(HOME_DIR, { waitMs: 8000 });
+  if (!helperLock && windowsSessionId() === 0 && process.env.NERV_PC_BEKLEME !== '0') {
+    // Sunucu gorevi (oturum 0): dis dongu her cikista yeniden baslatir; 10 sn'de bir "zaten calisiyor" diye
+    // donmesin diye bu kopya yedekte bekler. Calisan kapaninca kendisi devralmaz (eski kodla yuklu olabilir):
+    // cikar ve dongu guncel dosyalarla yenisini baslatir.
+    log({ olay: 'yedekte-bekliyor', mesaj: 'Bu klasörde başka bir yardımcı çalışıyor; o kapanınca yeniden başlatılacak.' });
+    for (;;) {
+      await new Promise((r) => setTimeout(r, 5000));
+      const free = await acquireLock(HOME_DIR, { waitMs: 0 });
+      if (free) { await releaseLock(free); log({ olay: 'yedek-cikiyor' }); process.exitCode = SERVIS_RESTART_CODE; return; }
+    }
+  }
   if (!helperLock) {
     log({ olay: 'zaten-calisiyor', mesaj: 'Bu klasörde başka bir yardımcı zaten çalışıyor; bu kopya kapandı.' });
     console.log('Yardımcı bu bilgisayarda (bu klasörde) zaten çalışıyor; ikinci kopya açılmadı.');
@@ -1183,8 +1232,23 @@ async function main(argv) {
   if (browserMode(cfg) === 'ekransiz') killByProfile(path.join(HOME_DIR, 'tarayici')).catch(() => {}); // cokmeden kalan tarayici
   let browserChain = Promise.resolve();
   // Kopru bilgisi Nerv'e bildirilir (klasor ayarli mi); soru icerigi degil
-  await call(cfg, '/api/pc/hello', { bridge: { version: HELPER_VERSION, platform: process.platform, ...(win ? { gitBash: !!gb } : {}), dir: cfg.bridgeDir ? path.basename(cfg.bridgeDir) : null, ready: !!(cfg.bridgeDir && fs.existsSync(cfg.bridgeDir)), work: cfg.workMode === true, beyin: !!beyinDir, dev: !!(cfg.devDir && fs.existsSync(path.join(cfg.devDir, '.git'))), workDirs: (cfg.workDirs || []).map((d) => path.basename(d)), browser: { mode: browserMode(cfg), found: browserExe ? browserExe.kind : null } } }).catch(() => {});
-  const dev = createDev({ cfg, log, bridge, send: (b) => call(cfg, '/api/pc/dev', b) });
+  await call(cfg, '/api/pc/hello', { bridge: { version: HELPER_VERSION, platform: process.platform, ...(win ? { gitBash: !!gb } : {}), dir: cfg.bridgeDir ? path.basename(cfg.bridgeDir) : null, ready: !!(cfg.bridgeDir && fs.existsSync(cfg.bridgeDir)), work: cfg.workMode === true, beyin: !!beyinDir, dev: !!(cfg.devDir && fs.existsSync(path.join(cfg.devDir, '.git'))), workDirs: (cfg.workDirs || []).map((d) => path.basename(d)), browser: { mode: browserMode(cfg), found: browserExe ? browserExe.kind : null, session: windowsSessionId() } } }).catch(() => {});
+  // Eski surumden gelindiyse cekirdek disindaki dosyalar (ikinci liste) burada tamamlanir
+  if (!dry) {
+    try {
+      const r = await applyUpdate({ server: cfg.server, dir: HOME_DIR, log, onlyExtra: true, expectVersion: HELPER_VERSION });
+      if (r.changed.length) log({ olay: 'tamamlandi', degisen: r.changed });
+    } catch (e) { log({ olay: 'tamamlanamadi', neden: e.message }); }
+  }
+  let dev;
+  try {
+    const { createDev } = await import('./gelistir.mjs');
+    dev = createDev({ cfg, log, bridge, send: (b) => call(cfg, '/api/pc/dev', b) });
+  } catch (e) {
+    log({ olay: 'gelistirme-yok', neden: e.message });
+    const off = async () => { throw new Error('Geliştirme modülü eksik; yardımcıyı güncelle.'); };
+    dev = { develop: off, publish: off, rollback: off, cancel: off, busy: () => false, ready: () => false };
+  }
   const DEV_OPS = { gelistir: 'develop', yayinla: 'publish', geri_al: 'rollback', gelistir_iptal: 'cancel' };
   let wait = POLL_MS;
   for (;;) {
@@ -1248,7 +1312,7 @@ async function main(argv) {
           // Beklenmez (sayfa yuklemesi suruyor olabilir), ama sirayla: "asagi in" onceki sayfanin uzerinde calissin
           browserChain = browserChain.then(async () => {
             const r = a.op === 'sina' ? await browser.selfTest() : await browser.run(a);
-            if (a.op === 'sina') r.text = `Kip: ${browserMode(cfg)}, kullanıcı: ${os.userInfo().username}, oturum: ${process.env.SESSIONNAME || 'yok (servis/oturum 0)'}\n${r.text}`;
+            if (a.op === 'sina') r.text = `Kip: ${browserMode(cfg)}, kullanıcı: ${os.userInfo().username}, oturum: ${windowsSessionId() ?? 'bilinmiyor'}${windowsSessionId() === 0 ? ' (servis, masaüstü yok)' : ''}\n${r.text}`;
             log({ olay: 'tarayici', op: a.op, ok: r.ok, adres: r.url ? String(r.url).slice(0, 120) : undefined, mesaj: r.ok ? undefined : r.say });
             await call(cfg, '/api/pc/browser', browserPayload(a.req || c.id, a.op, r), 30_000).catch((e) => log({ olay: 'tarayici-gonderilemedi', hata: e.message }));
           }).catch(() => {});

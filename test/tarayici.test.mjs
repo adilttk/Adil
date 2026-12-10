@@ -195,7 +195,7 @@ test('eski yardimci (tarayici bildirmiyor): kopru modunda bile Claude\'a gitmez,
   await env.call('/api/pc/hello', { method: 'POST', device: key, body: { bridge: { dir: 'Nerv Kopru', ready: true, version: '1.2.4' } } });
   env.data.set('bridge:set', { mode: true, memory: false });
   const r = await env.j('/api/chat', { method: 'POST', body: { text: "Nerv YouTube'da lofi aç" } });
-  assert.match(r.reply, /Bulut yardımcısı eski sürüm \(1\.2\.4\).*Yardımcıyı güncelle/);
+  assert.match(r.reply, /Bulut yardımcısı 1\.2\.4; tarayıcı için 1\.3 ya da üstü gerek.*Yardımcıyı güncelle/);
   const { commands } = await env.j('/api/pc/poll', { device: key });
   assert.equal(commands.length, 0, 'ne Claude sorusu ne tarayici komutu');
   assert.equal(env.data.get('bridge:job'), undefined);

@@ -192,6 +192,33 @@ dosya değişmez. Değişen dosyaların eskisi `%LOCALAPPDATA%\NervPC\onceki` kl
   `guncelle.bat` yardımcıyı durdurur, dosyaları indirip doğrular, yardımcıyı yeniden başlatır. Kurulumdan sonra
   `%LOCALAPPDATA%\NervPC\guncelle.bat` olarak da durur.
 
+### Elle güncelleme (sunucu, başka kullanıcının yardımcısı)
+
+Yardımcı başka bir kullanıcıyla çalışıyorsa (Bulut'ta `nerv`), `guncelle.bat` senin (yönetici) klasörüne yazar, onunkine değil. Bunun yerine RDP'de **PowerShell**'i aç ve tek satırı yapıştır:
+
+```powershell
+& ([scriptblock]::Create((irm https://nerv.ahmettetik-tr.workers.dev/yardimci/elle-guncelle.ps1))) -Kullanici nerv
+```
+
+Betik şunları yapar:
+- Dosyaları yalnızca Nerv sitesinden indirir ve her birini SHA-256 ile doğrular. Biri tutmazsa hiçbir şey yazmaz.
+- Dosyaları `nerv` kullanıcısının `AppData\Local\NervPC` klasörüne yazar; eskilerini `onceki` klasörüne yedekler.
+- Yalnızca o klasördeki yardımcı sürecini kapatır. Görev döngüsü yardımcıyı 10–30 sn içinde yeni sürümle başlatır.
+
+Yazma ve süreç kapatma, başka kullanıcının klasörü olduğu için yönetici oturumu ister. Yönetici yazsa da dosyalar klasörün izinlerini devralır, yani `nerv` onları okuyabilir **(sunucuda doğrulanmalı)**.
+
+Önce denemek için sona ` -Kuru` ekle: yalnızca indirir ve doğrular, hiçbir şey yazmaz.
+
+### Dosya listeleri (geliştirici notu)
+
+- `/yardimci/manifest.json` yalnızca 1.0'dan beri bütün yardımcıların tanıdığı 8 dosyayı içerir. Bu liste **büyümez**: yardımcı 1.0–1.3.1, listede bilmediği bir ad görünce güncellemeyi tümden reddeder.
+- Diğer dosyalar `/yardimci/manifest-2.json`'dadır (bugün `gelistir.mjs`, `servis.bat`). Yeni yardımcı bunları açılışta ve güncellemede kendisi alır.
+- 1.3.2'den itibaren güncelleyici bilmediği adı reddetmez, kurala bakar. Kabul için:
+  - yalnızca düz dosya adı olmalı (klasör ve `..` yok);
+  - uzantı yalnızca .mjs, .js, .json, .bat, .cmd, .ps1, .md ya da .txt olabilir; .exe, .dll, .msi gibi program uzantıları reddedilir;
+  - aygıt adları (con, nul vb.) ve `config.json` yazılmaz.
+- Her yayından önce: `npm run yayin-oncesi`. Birim testlerini ve eski sürümlerden (1.0.0, 1.2.0, 1.2.1, 1.2.4, 1.3.1) gerçek güncelleme denemesini koşar.
+
 Sürüm, Ayarlar'daki "Yardımcıyı güncelle" satırında görünür. Doğrulama, dosyaların yolda bozulmadığını ve listeyle
 aynı olduğunu gösterir; liste de aynı siteden geldiği için Nerv sitesinin kendisine güvenmeye dayanır.
 

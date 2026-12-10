@@ -952,11 +952,12 @@ async function browserTurn(store, text, history) {
   const mode = dev?.bridge?.browser?.mode;
   if (!dev) say = 'Bağlı bir bilgisayar yardımcısı yok; Ayarlar\'dan bir makine eşleştir.';
   else if (!isOnline(dev)) say = `${dev.name} şu an bağlı değil; tarayıcı komutunu gönderemedim.`;
-  else if (!mode) say = `${dev.name} yardımcısı eski sürüm${dev.bridge?.version ? ` (${dev.bridge.version})` : ''}, tarayıcıyı süremiyor. Ayarlar'da "Yardımcıyı güncelle"ye bas, sonra tekrar söyle.`;
+  else if (!mode) say = `${dev.name} yardımcısı ${dev.bridge?.version || 'eski sürüm'}; tarayıcı için 1.3 ya da üstü gerek. Ayarlar'da "Yardımcıyı güncelle"ye bas, sonra tekrar söyle.`;
   else if (mode !== 'ekransiz') {
     // Masaustu (gorunur oturum): eski davranis, sayfa o makinenin ekraninda acilir
     const url = visibleUrl(it);
-    if (it.op === 'sina') say = `${dev.name} masaüstü kipinde; ekransız tarayıcı yalnızca sunucu görevinde çalışır. Sayfalar bu makinenin ekranında açılır.`;
+    const sid = Number.isInteger(dev.bridge.browser.session) ? `, oturum ${dev.bridge.browser.session}` : '';
+    if (it.op === 'sina') say = `${dev.name} ${dev.bridge?.version || ''} masaüstü kipinde${sid}; ekransız tarayıcı kapalı, sayfalar o makinenin ekranında açılır. Sunucuysa ayar dosyasına "tarayiciModu": "ekransiz" yazılabilir.`.replace(/\s+/g, ' ');
     else if (!url) say = `${dev.name} masaüstü kipinde: sayfayı ekranında açabilirim ama tıklama ve kaydırmayı orada sen yaparsın.`;
     else { await queuePc(store, [{ do: 'url', url }]); say = `${dev.name} ekranında açıyorum.`; }
   } else {
@@ -967,6 +968,16 @@ async function browserTurn(store, text, history) {
   }
   await saveTurn(store, history, text, say);
   return { reply: say, rest: say, actions, notice: null, timing: { model: 0, tier: 'aninda' } };
+}
+
+/** Yardimcidan gelen sonuc metni; eski guncelleyicilerin teknik hatalari insan diline cevrilir. */
+export function updateMessage(body = {}) {
+  const m = String(body.message || '').slice(0, 200);
+  if (body.do !== 'guncelle' || body.ok) return m;
+  if (/bilinmeyen dosya/i.test(m)) return 'Güncellenemedi: bu yardımcı eski, yeni dosya listesini tanımıyor. Site düzeltildiyse tekrar dene; olmazsa sunucuda elle güncelleme komutunu çalıştır (KOPRU-KURULUM.md › Elle güncelleme).';
+  if (/SHA-256|doğrulanamadı/i.test(m)) return 'Güncellenemedi: indirilen dosya doğrulanamadı, hiçbir dosya değişmedi. Birkaç dakika sonra tekrar dene.';
+  if (/alınamadı|indirilemedi/i.test(m)) return `Güncellenemedi: dosyalar Nerv sitesinden indirilemedi. ${m}`;
+  return `Güncellenemedi: ${m}`;
 }
 
 /** Gorunur kipte acilacak adres (yalnizca sayfa acma ve arama). */
@@ -1350,7 +1361,7 @@ export async function handle(req, store) {
       if (req.method !== 'POST') return json({ error: 'Bulunamadı.' }, 404);
       const body = await req.json().catch(() => ({}));
       if (path === '/api/pc/result') {
-        const entry = { t: stamp(), pc: dev.name, id: String(body.id || '').slice(0, 20), do: String(body.do || '').slice(0, 20), ok: !!body.ok, message: String(body.message || '').slice(0, 200) };
+        const entry = { t: stamp(), pc: dev.name, id: String(body.id || '').slice(0, 20), do: String(body.do || '').slice(0, 20), ok: !!body.ok, message: updateMessage(body) };
         await store.set('pclog', [...((await store.get('pclog')) || []), entry].slice(-50));
         if (body.do === 'gorev_yaz') await taskResult(store, String(body.file || '').slice(0, 120), !!body.ok, String(body.message || ''));
         return json({ ok: true });
