@@ -61,27 +61,44 @@ export function initBridge({ $, api, log, speak, refreshPanels: refreshOuter }) 
       cur.cleanup = done;
     } catch (err) { cur.body.textContent = err.message; }
   }
-  function closeOverlay() {
+  // Telefonda tam ekran katman: geri hareketi/Escape katmani kapatir (uygulamadan cikarmaz)
+  function closeOverlay({ fromHistory = false } = {}) {
     if (!ov) return;
-    ov.cleanup?.();
-    ov.box.remove();
+    const cur = ov;
     ov = null;
+    cur.cleanup?.();
+    cur.box.remove();
+    document.documentElement.classList.remove('ov-open');
+    document.removeEventListener('keydown', onKey);
     dismissed = live.id;
+    if (!fromHistory && history.state?.nervOverlay) history.back();
   }
+  function onKey(e) { if (e.key === 'Escape') closeOverlay(); }
+  function onPop() { if (ov) closeOverlay({ fromHistory: true }); }
+  window.addEventListener('popstate', onPop);
   function openOverlay() {
     if (ov) return;
     const box = el('div', 'br-overlay');
     box.setAttribute('role', 'dialog');
+    box.setAttribute('aria-modal', 'true');
     box.setAttribute('aria-label', 'Claude köprüsü');
     const top = el('div', 'br-ov-top');
-    const x = el('button', 'br-ov-x', '✕');
+    const x = el('button', 'br-ov-x', 'Kapat ✕');
     x.type = 'button';
     x.title = 'Kapat';
-    x.addEventListener('click', closeOverlay);
+    x.setAttribute('aria-label', 'Claude köprüsünü kapat');
+    x.addEventListener('click', () => closeOverlay());
     top.append(el('b', '', 'Claude köprüsü'), x);
+    // Ust cubuktan asagi cekince kapanir (icerik kaydirmasini etkilemez)
+    let y0 = null;
+    top.addEventListener('touchstart', (e) => { y0 = e.touches[0]?.clientY ?? null; }, { passive: true });
+    top.addEventListener('touchend', (e) => { const y = e.changedTouches[0]?.clientY; if (y0 != null && y != null && y - y0 > 70) closeOverlay(); y0 = null; }, { passive: true });
     const body = el('div', 'br-ov-body');
     box.append(top, body);
     document.body.append(box);
+    document.documentElement.classList.add('ov-open');
+    document.addEventListener('keydown', onKey);
+    if (!history.state?.nervOverlay) history.pushState({ ...(history.state || {}), nervOverlay: true }, '');
     ov = { box, body, cleanup: null, seq: 0 };
     mountOverlay();
   }

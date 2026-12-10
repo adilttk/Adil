@@ -1,6 +1,6 @@
 # Değişiklikler
 
-## 1.2.4 — Köprü oturumu ve hata günlüğü
+## 1.2.4 — Köprü oturumu, hata günlüğü, iPhone ekranı ve sesi
 - **Köprü, eski oturum bulunamayınca takılmaz.** Oturum kimliği artık oluştuğu makine, Windows kullanıcısı ve çalışma klasörünün kısa özetiyle saklanıyor. Bunlardan biri değiştiyse kimlik hiç kullanılmıyor.
   - `--resume` "oturum yok" ya da boş `error_during_execution` ile biterse kimlik silinir ve aynı soru yeni oturumla **yalnız bir kez** sorulur.
   - Yeniden deneme yalnızca Claude hiçbir şey yapmadıysa olur: çıktı yok, araç çalışmadı, onay istenmedi. Yarım kalan iş tekrarlanmaz.
@@ -12,6 +12,14 @@
   - Sayfa, iş 90 sn hareketsiz kalırsa durumu bir kez yeniden soruyor. Hâlâ sonuç yoksa "Cevap gelmedi" diyor ve beklemeyi bırakıyor.
   - Sayfa öne gelince takip hemen sürüyor.
 - **Artan bekleme:** 5xx ya da ağ hatasında yardımcı en az 5 sn bekler. Süre katlanarak en çok 5 dk'ya çıkar. Cloudflare günlük sınırı doluysa (503) 15 dk bekler.
+- **iPhone'da köprü ekranı kapanıyor ve kayıyor.** Telefonda tam ekran açılan Claude köprüsü penceresinin üst çubuğu artık çentiğin ve Dynamic Island'ın altında, alt kenarı ana ekran çizgisinin üstünde. Yükseklik `100dvh`.
+  - Üst çubuk hep görünür: panel adı ve en az 44 px'lik "Kapat ✕" düğmesi var.
+  - İçerik kendi içinde kayar. Arkadaki sayfa kilitlenir.
+  - Kapatmanın başka yolları: Escape, geri hareketi (uygulamadan çıkmaz), üst çubuktan aşağı çekmek.
+  - Yazı kutuları en az 16 px; iPhone odaklanınca sayfayı yakınlaştırmaz.
+  - İlk kurulum ekranı da güvenli alana uyar ve kayar.
+- **Claude köprüsünün cevabı sesli okunuyor.** Neden: köprü cevabını okuma çağrısı, dinleme kapalıysa ilk cümlede okumadan çıkıyordu (`force` yoktu). Artık dinleme kapalı olsa da cevabın kısa hali okunur: en çok 2 kısa cümle; yol ve kod okunmaz.
+- **iPhone sesi engellerse "🔊 Sesli oku" çubuğu çıkar.** Doğal ses `play()` reddedilirse ya da cihaz sesi 3 sn içinde başlamazsa ekranda bu çubuk görünür. Bir dokunuş o cevabı okur ve sonraki cevaplar için sesi açar.
 
 ## 1.2.3 — Yardımcıda tek kopya
 - Aynı kullanıcı ve kurulum klasöründe ikinci bir yardımcı başlarsa günlüğe "zaten-calisiyor" yazar ve kod 4 ile çıkar.

@@ -211,6 +211,8 @@ async function pageWith(apiImpl, t) {
     querySelectorAll: () => [{ closest: () => null, offsetParent: {} }],
     addEventListener: (type, f) => { listeners[type] = f; },
   };
+  globalThis.window = { addEventListener() {} };
+  globalThis.history = { state: null, pushState() {}, back() {} };
   t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now: 1_000_000 });
   const { initBridge, NO_ANSWER_TEXT } = await import('../web/src/bridge-ui.js');
   const logs = [];
@@ -247,6 +249,7 @@ test('sayfa: okuma hep hata verse de yeniden sorunca biten isin cevabi gosterili
   for (let i = 0; i < 200 && p.ui.busy(); i++) await p.step(1000);
   assert.equal(p.ui.busy(), false);
   assert.ok(p.logs.some(([k, m]) => k === 'nerv' && m === 'Claude: Dosya oluştu.'));
+  assert.deepEqual(p.said, ['Dosya oluştu.'], 'kopru cevabi kisa haliyle seslendirilir');
   delete globalThis.document;
 });
 

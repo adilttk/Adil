@@ -9,6 +9,7 @@
     "dev": "node scripts/dev-server.mjs",
     "test": "node --test test/*.test.mjs",
     "e2e": "npm run build && node test/e2e/run.mjs",
+    "e2e:iphone": "npm run build && node test/e2e/iphone-katman.mjs",
     "deploy": "npm run build && wrangler deploy"
   },
   "dependencies": {

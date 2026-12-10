@@ -122,7 +122,8 @@ const trendyol = initTrendyol({
 });
 const bridge = initBridge({
   $, api, log,
-  speak: (t) => speak(t),
+  // Kopru cevabi dakikalar sonra gelir; dinleme kapali olsa da kisa hali okunur (sohbet cevaplari gibi)
+  speak: (t) => speak(t, { force: true }),
   refreshPanels: () => panels?.refresh('kopru'),
 });
 // Bildirimler, bildirimden acilan onay ekrani, "yeni surum hazir" seridi
@@ -1139,6 +1140,8 @@ const mouth = createMouth({
     body: JSON.stringify({ text, voice }),
   }),
   log,
+  onBlocked: () => showSpeakBar(),
+  onStarted: () => { const b = $('speak-bar'); if (b) b.hidden = true; },
   onFallback: (msg) => { $('set-tts-info') && ($('set-tts-info').textContent = `Doğal ses kullanılamadı, cihaz sesine geçildi: ${msg}`); },
 });
 mouth.configure({ rate: Number(store.get('rate')) || 1, deviceVoice: store.get('deviceVoice') || '' });
@@ -1218,7 +1221,22 @@ function startTalk({ force = false, onFirstAudio = null } = {}) {
   };
 }
 
+let lastSpoken = '';
+/** iOS sesi engelledi: gorunur "Sesli oku" dugmesi; bir dokunus hem bu cevabi okur hem sonrakiler icin sesi acar. */
+function showSpeakBar() {
+  const bar = $('speak-bar');
+  if (!bar || !lastSpoken) return;
+  bar.hidden = false;
+}
+$('speak-bar-play')?.addEventListener('click', () => {
+  $('speak-bar').hidden = true;
+  unlockSpeech();
+  if (lastSpoken) speak(lastSpoken, { force: true });
+});
+$('speak-bar-x')?.addEventListener('click', () => { $('speak-bar').hidden = true; });
+
 function speak(text, { force = false } = {}) {
+  lastSpoken = String(text || '').slice(0, 1500);
   const t = startTalk({ force });
   t.add(text);
   t.end();

@@ -38,6 +38,9 @@ export function splitSentences(text) {
 /**
  * @param {{fetchTts:(text:string, voice?:string)=>Promise<Response>, log:(kind:string, text:string)=>void}} deps
  */
+/** Cihaz sesi bu surede baslamazsa (iOS sessizce reddetti) "Sesli oku" dugmesi gosterilir. */
+export const BLOCK_CHECK_MS = 3000;
+
 export function createMouth(deps) {
   const audio = typeof Audio === 'function' ? new Audio() : null;
   if (audio) { audio.preload = 'auto'; audio.setAttribute('playsinline', ''); }
@@ -48,7 +51,7 @@ export function createMouth(deps) {
   let token = 0; // cancel() her cagrildiginda artar
   let device = null;
   let startCb = null; // bir sonraki gercek ses baslangicinda bir kez cagrilir
-  const fireStart = () => { const f = startCb; startCb = null; f?.(); };
+  const fireStart = () => { deps.onStarted?.(); const f = startCb; startCb = null; f?.(); };
 
   const hasSynth = typeof speechSynthesis !== 'undefined';
   function pickDevice() {
@@ -105,7 +108,11 @@ export function createMouth(deps) {
       audio.src = url;
       audio.playbackRate = cfg.rate;
       audio.preservesPitch = true;
-      audio.play().catch(() => finish('error'));
+      audio.play().catch((e) => {
+        // iOS: dokunus olmadan (ornegin dakikalar sonra gelen kopru cevabi) calma reddedilir
+        if (e?.name === 'NotAllowedError') deps.onBlocked?.('audio');
+        finish('error');
+      });
     });
   }
 
@@ -121,8 +128,11 @@ export function createMouth(deps) {
       let finished = false;
       // iOS bitis olayini gondermezse dinleme takili kalmasin
       const guard = setTimeout(() => end('done'), Math.min(15000, 3000 + text.length * 100));
-      const end = (r) => { if (finished) return; finished = true; clearTimeout(guard); resolve(my !== token ? 'cancelled' : r); };
-      u.onstart = fireStart;
+      const end = (r) => { if (finished) return; finished = true; clearTimeout(guard); clearTimeout(silentCheck); resolve(my !== token ? 'cancelled' : r); };
+      // iOS reddederse speak() hata vermez, sessizce hic baslamaz: 3 sn'de baslamadiysa engellendi say
+      let began = false;
+      const silentCheck = setTimeout(() => { if (!began && !finished) deps.onBlocked?.('device'); }, BLOCK_CHECK_MS);
+      u.onstart = () => { began = true; clearTimeout(silentCheck); fireStart(); };
       u.onend = () => end('done');
       u.onerror = (ev) => {
         if (ev?.error && ev.error !== 'interrupted' && ev.error !== 'canceled') deps.log('err', `Sesli okuma çalışmadı (${ev.error}). Telefonun sessiz tuşunu ve ses düzeyini kontrol et.`);
