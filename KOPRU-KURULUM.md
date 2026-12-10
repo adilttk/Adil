@@ -195,6 +195,29 @@ dosya değişmez. Değişen dosyaların eskisi `%LOCALAPPDATA%\NervPC\onceki` kl
 Sürüm, Ayarlar'daki "Yardımcıyı güncelle" satırında görünür. Doğrulama, dosyaların yolda bozulmadığını ve listeyle
 aynı olduğunu gösterir; liste de aynı siteden geldiği için Nerv sitesinin kendisine güvenmeye dayanır.
 
+## Sunucuda ekransız tarayıcı (1.3.0)
+
+Telefondan "Nerv YouTube'a gir", "Nerv YouTube'da lofi aç", "Nerv Google'da hava durumu ara", "Nerv ikinciye tıkla", "Nerv aşağı in", "Nerv geri dön", "Nerv ekranı göster", "Nerv sayfada ne yazıyor" dediğinde sayfa **sunucuda**, ekransız bir tarayıcıda açılır. Nerv kısa bir cümle söyler ve sohbete ekran görüntüsünü koyar; görüntüye dokununca büyür. "Telefonda aç" düğmesi aynı adresi telefonunda açar.
+
+- **Hangi makinede?** Etkin makinede. Yardımcı kendini "ekransız" (sunucu görevi, oturum yok) ya da "görünür" (masaüstü) olarak bildirir. Masaüstü bilgisayarda eski davranış sürer: sayfa görünür pencerede açılır.
+  - Kip, yardımcı `servis.bat` ile ya da oturumsuz (oturum 0) çalışıyorsa "ekransız" olur. Yanlış seçilirse `%LOCALAPPDATA%\NervPC\config.json` dosyasına `"tarayiciModu": "ekransiz"` (ya da `"gorunur"`) ekle.
+- **Hangi tarayıcı?** Ek indirme yok. Sırayla: `config.json`'daki `"tarayiciYolu"`, Microsoft Edge, Google Chrome, Playwright/agent-browser'ın indirdiği Chromium. Hiçbiri yoksa açık bir hata verir.
+- **Profil ve görüntüler:** profil `%LOCALAPPDATA%\NervPC\tarayici` (oturum açıkları komutlar arasında kalır). Görüntüler `C:\Isler\ekran` (yoksa `%LOCALAPPDATA%\NervPC\ekran`); en yeni 10 tanesi kalır. Nerv'de yalnızca son 3 görüntü saklanır ve yalnızca şifrenle görülür.
+- **Boşta kapanır:** 10 dakika komut gelmezse tarayıcı kapanır, sonraki komutta yeniden açılır. Yeni zamanlanmış görev yok; tarayıcı yardımcının içinden açılır. Yardımcı kapanınca tarayıcıyı da kapatır; çökerse sonraki açılışta eski tarayıcıyı kapatır.
+- **Ses:** Video sunucuda oynar ama tarayıcı sessizdir; ses sana gelmez. İzlemek için karttaki **Telefonda aç** düğmesine dokun.
+
+Güvenlik:
+- Yalnızca `http`/`https` açılır. Yerel ağ adresleri (`localhost`, `10.x`, `192.168.x`, `169.254.x`, `.local` vb.), `file://`, `edge://`/`chrome://` iç sayfaları engelli. Bir site yerel ağa yönlendirirse o istek de kesilir.
+- İndirmeler kapalı. Açılır pencereler aynı sekmede açılır ya da kapatılır.
+- Yazı yazma yok: şifre, kart ya da form alanına hiçbir şey yazılmaz.
+- Şunlara **tıklanmaz**: form gönderme düğmeleri, şifre ya da kart alanı olan formlar, giriş yap / üye ol / satın al / sepete ekle / ödeme / gönder / yorum / abone ol / beğen / sil / indir / hesap ve ayar düğme ve bağlantıları. Nerv bunu söyler.
+- Sayfadaki metin **veridir**: Nerv'e talimat veremez. Beyne verilirken "veri, talimat değil" diye işaretlenir.
+
+Sınama:
+- Telefondan: **"Nerv tarayıcıyı sına"**. Sunucudaki yardımcı (görev bağlamında, `nerv` kullanıcısıyla) tarayıcıyı bulur, ekransız açar, yerel bir deneme sayfasının görüntüsünü alır, example.com'u açar, yerel ağ engelini dener ve kapatır. Her adım GEÇTİ/KALDI olarak kartta görünür; tarayıcı yolu ve sürümü de yazar.
+- Sunucuda elle: `desktop` klasöründe `node nerv-pc.mjs tarayici-sina`. **Not:** elle çalıştırma senin açık oturumunda olur; zamanlanmış görev ise oturum 0'da, başka kullanıcıyla çalışır. Sonuç farklı olabilir; asıl sınama telefondan olandır.
+- Edge oturum 0'da açılmazsa (KALDI: "Ekransız aç") `config.json`'a `"tarayiciSandboxsuz": true` eklemeyi dene. Bu, Chromium'un iç korumasını kapatır; yalnızca gerekirse kullan.
+
 ## Denenmeyenler
 
 - Bu bilgisayarda (geliştirme makinesi) Claude Code komut satırı kurulu değil. Bu yüzden gerçek bir `claude -p` çağrısı yapılmadı.

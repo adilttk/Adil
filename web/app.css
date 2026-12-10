@@ -328,3 +328,14 @@ input, textarea, select, .panel form.br-ask input { font-size: max(16px, 1em); }
 .speak-bar { z-index: 60; bottom: calc(env(safe-area-inset-bottom) + 76px); }
 .speak-bar button { min-height: 44px; }
 .mic-revive { display: block; margin: 10px auto 0; min-height: 52px; padding: 12px 22px; font-size: 18px; font-weight: 700; }
+/* Sunucudaki tarayici karti ve tam ekran goruntu */
+.browser-shot { display: block; width: 100%; max-width: 480px; margin-top: 6px; border-radius: 8px; border: 1px solid var(--line); cursor: zoom-in; }
+.browser-meta { color: var(--dim); font-size: 12px; overflow-wrap: anywhere; }
+.browser-lines { white-space: pre-wrap; font-size: 12px; margin: 6px 0 0; }
+.browser-card .row-btns { margin-top: 6px; }
+.btn-link { display: inline-flex; align-items: center; min-height: 44px; padding: 8px 14px; border: 1px solid var(--line2); border-radius: 10px; color: var(--text); text-decoration: none; }
+.shot-view { position: fixed; inset: 0; z-index: 70; display: flex; flex-direction: column; height: 100dvh; background: var(--panel-solid);
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
+.shot-view .br-ov-top { border-radius: 0; }
+.shot-view-body { flex: 1 1 auto; min-height: 0; overflow: auto; -webkit-overflow-scrolling: touch; overscroll-behavior: contain; }
+.shot-view-body img { display: block; width: 100%; height: auto; }

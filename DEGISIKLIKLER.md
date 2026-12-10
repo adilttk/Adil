@@ -1,5 +1,16 @@
 # Değişiklikler
 
+## 1.3.0 — Sunucuda ekransız tarayıcı: "Nerv YouTube'a gir"
+- **Telefondan sunucuda gezinme.** Nerv şu sözleri anlıyor: "YouTube'a gir", "YouTube'da X aç" (ilk videoyu açar), "Google'da X ara", "X sitesine gir", "ornek.com'u aç", "ikinciye tıkla", "abone ol yazana tıkla", "aşağı in", "geri dön", "ekranı göster", "sayfada ne yazıyor", "tarayıcıyı kapat". Köprü modu açıkken de çalışır.
+  - Sayfa etkin makinede, ekransız Edge ya da Chrome'da açılır. Ek indirme yok; tarayıcı yardımcının içinden açılır, yeni zamanlanmış görev yok. 10 dk boşta kalınca kapanır.
+  - Nerv 1–2 cümle söyler. Sohbete ekran görüntüsü kartı gelir (dokununca büyür) ve "Telefonda aç" düğmesi.
+  - Video sunucuda sessiz oynar; ses sana gelmez, bunu söyler.
+  - Masaüstü PC'de eski davranış sürer (görünür pencere). Ayrım, yardımcının bildirdiği kipe göre yapılır.
+- **Güvenlik:** yalnızca http/https; yerel ağ, `file://` ve tarayıcı iç sayfaları engelli (yönlendirmeler dahil). İndirme yok, yazı yazma yok. Form gönderme, giriş, satın alma, gönderme, yorum, abonelik, silme, indirme ve hesap düğmelerine tıklanmaz. Sayfa metni beyne "veri, talimat değil" diye verilir.
+- **Görüntüler:** JPEG, çoğunlukla 10–150 KB. Nerv'de yalnızca son 3 görüntü saklanır, yalnızca şifreyle görülür. Sunucuda son 10 görüntü kalır.
+- **Sınama:** "Nerv tarayıcıyı sına" ya da sunucuda `node nerv-pc.mjs tarayici-sina`; her adım GEÇTİ/KALDI.
+- Yardımcı 1.3.0'a güncellenmeli (Ayarlar › Yardımcıyı güncelle). Aşama 2 (görünür masaüstü) tasarımı: `SUNUCU-MASAUSTU-TASARIM.md`.
+
 ## 1.2.5 — iPhone'da dinleme kendini onarır, köprü modunda doğru yönlendirme
 - **Dinleme sessizce ölmüyor.** Kök neden: mikrofon izi biterse (iOS ses çaldıktan, arka plandan dönünce ya da bir kesintiden sonra) eski bekçi yalnızca `vad.start()` çağırıyordu. Kullandığımız ses kütüphanesi (vad-web 0.0.31) "dinliyor" bayrağı hâlâ açıkken bu çağrıda hiçbir şey yapmıyor: yeni mikrofon istenmiyor, VAD bitmiş izden yalnızca sessizlik işliyor. Ekranda "Dinliyorum" yazmaya da devam ediyordu.
   - Yeni **dinleme bekçisi** saniyede bir şunlara bakar: mikrofon izinin durumu (bitti/susturuldu), ses bağlamının durumu (askıda/kesintide), son ses karesinin zamanı. İz olaylarında, bağlam değişiminde ve sayfa öne geldiğinde de hemen bakar.

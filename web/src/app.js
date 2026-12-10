@@ -19,6 +19,7 @@ import { voiceLimiter, DETAIL_RE } from '../../brain/voicecut.mjs';
 import { forVoice } from '../../brain/sesli.mjs';
 import { initNotify } from './notify-ui.js';
 import { createMicGuard } from './mic-guard.js';
+import { initBrowserUi } from './browser-ui.js';
 import { captureInstallPrompt } from './install.js';
 
 captureInstallPrompt();
@@ -128,6 +129,8 @@ const bridge = initBridge({
   speak: (t) => speak(t, { force: true }),
   refreshPanels: () => panels?.refresh('kopru'),
 });
+// Sunucudaki ekransiz tarayici: sonuc karti ve kisa sesli cumle
+const browserUi = initBrowserUi({ api, auth: () => `Bearer ${state.password}`, logEl: () => $('log'), log, speak: (t) => speak(t, { force: true }) });
 // Bildirimler, bildirimden acilan onay ekrani, "yeni surum hazir" seridi
 const notifyUi = initNotify({ $, api, show: (v) => show(v), onClose: () => show('main') });
 const CONTENT_ALIASES = { claude: 'kopru', koprusu: 'kopru', claudekoprusu: 'kopru', magaza: 'trendyol', siparis: 'trendyol', siparisler: 'trendyol', hafizam: 'hafiza', altin: 'doviz', kur: 'doviz', dolar: 'doviz', site: 'web', sayfa: 'web', chrome: 'web', arastirmalar: 'arastirma', proje: 'projeler', rapor: 'raporlar', drive: 'raporlar', gecmis: 'sohbet', konusma: 'sohbet', not: 'notlar', bilgisayarim: 'bilgisayar', butce: 'harcama', saat: 'saat' };
@@ -1162,6 +1165,10 @@ function runActions(actions) {
     if (a.type === 'speak') continue; // "detay ver": sinirsiz okuma isareti (sendToBrain'de)
     if (a.type === 'bridge') {
       bridge.onAction(a);
+      continue;
+    }
+    if (a.type === 'browser') {
+      browserUi.onAction(a);
       continue;
     }
     if (a.type === 'report') {

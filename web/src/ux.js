@@ -1,7 +1,7 @@
 // Kullanicinin gordugu kisa yazilar ve saf yardimcilar: hatalar, surum, yenilikler, ayar arama.
 // Tarayicidan bagimsiz (Node testlerinde de calisir).
 
-export const VERSION = '1.2.5';
+export const VERSION = '1.3.0';
 /** Ana ekranda bir kez, Ayarlar'da her zaman gorunen tek satir. */
 export const NEWS = 'Telefona uygulama gibi kur (adres/kur) ve onayları bildirim olarak al; "Nerv, kendini geliştir" ile konuşarak geliştirme.';
 

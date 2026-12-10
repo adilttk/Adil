@@ -18,6 +18,7 @@ import { BridgeError, bridgeSettings, saveBridgeSettings, bridgeStatus, startBri
 import { KbError, getPending, setPending, kbContext, kbStatus, kbSettings, saveKbSettings, addItem, updateItem, addDoc, updateDoc, removeEntry, clearKb, exportKb, loadKb, docText } from './knowledge.mjs';
 import { voiceCut, speakable, DETAIL_RE } from './voicecut.mjs';
 import { fastReply } from './fastpath.mjs';
+import { browserIntent, headlessBrowser, browserHello, saveBrowserResult, browserState, browserShot, browserContext, nowSay } from './tarayici.mjs';
 
 const GROQ_BASE = () => globalThis.process?.env?.NERV_GROQ_BASE || 'https://api.groq.com/openai/v1';
 const HISTORY_TURNS = 40; // saklanan son mesaj sayisi
@@ -827,6 +828,9 @@ async function converse(store, config, text, memory, screens = 1, { followUp = f
     await saveTurn(store, history, text, fast.reply);
     return { reply: fast.reply, rest: fast.reply, actions: fast.actions, notice: null, timing: { model: 0, tier: 'aninda' } };
   }
+  // Sunucudaki ekransiz tarayici: "YouTube'a gir", "Google'da ara", "ikinciye tikla" (kopru modunda da)
+  const browsed = await browserTurn(store, text, history);
+  if (browsed) return browsed;
   // "Magaza bagli mi / kontrol eder misin": Nerv gercek baglantiyi dener, kisa cevap (modelsiz, kopruye gitmez)
   if (STORE_CHECK_RE.test(text) && STORE_RE.test(text) && !STORE_DATA_RE.test(text) && !/(?:^|[^\p{L}])claude/iu.test(text)) {
     const say = await storeCheckReply(store);
@@ -856,6 +860,7 @@ async function converse(store, config, text, memory, screens = 1, { followUp = f
   const others = [...new Set(driveIndex.filter((f) => f.kind === 'rapor' || !f.kind).map((f) => f.project))];
   if (others.length) system += `\n\nDrive'daki diğer proje raporları: ${others.slice(0, 20).join(', ')}.`;
   const bridgeLast = await store.get('bridge:last');
+  system += browserContext(await store.get('browser:last'));
   if (bridgeLast && Date.now() - bridgeLast.at < 3_600_000) system += `\n\nBilgisayardaki Claude'un (köprü) son cevabı. Soru: ${bridgeLast.q}\nCevap: ${bridgeLast.a}`;
   if (recent.length) system += `\n\nSon duyduklarım:\n${recent.map((j) => `[${j.t}] ${j.text}`).join('\n')}`;
   if (followUp) system += '\n\nBu son cümlede "Nerv" denmedi; yalnızca az önceki konuşmanın devamı olabileceği için sana iletildi. Cümle sana yöneltilmiş açık bir soru ya da istek değilse (yarım, anlamsız, senin kendi cevabının yankısı ya da başkasıyla konuşma gibi görünüyorsa) yalnızca [[SESSIZ]] yaz, başka hiçbir şey yazma. Anlamadığını söyleme, soru sorma.';
@@ -934,6 +939,30 @@ async function converse(store, config, text, memory, screens = 1, { followUp = f
   const note = all.filter((a) => ['open', 'close', 'pc'].includes(a.type)).map((a) => (a.type === 'open' ? `[[AC adres=${a.url} ekran=${a.screen} yer=${a.place}]]` : a.type === 'close' ? `[[KAPAT ekran=${a.screen === 'all' ? 'hepsi' : a.screen}]]` : `(bilgisayara gönderildi: ${a.do} ${a.name || a.path || a.url || a.dir || a.key || a.place || ''})`)).join(' ');
   await saveTurn(store, history, text, note ? `${reply} ${note}` : reply);
   return { reply, rest, actions, notice, timing };
+}
+
+/** Tarayici komutu: etkin makine ekransiz tarayicili yardimciysa oraya gider; degilse null (eski yol: gorunur pencere). */
+async function browserTurn(store, text, history) {
+  const it = browserIntent(text);
+  if (!it) return null;
+  const dev = await activeDevice(store);
+  if (!headlessBrowser(dev)) {
+    if (it.op !== 'sina') return null;
+    const say = 'Etkin makinede ekransız tarayıcı yok. Sunucudaki yardımcı 1.3.0 ya da üstü olmalı ve Ayarlar\'da etkin makine olarak seçilmeli.';
+    await saveTurn(store, history, text, say);
+    return { reply: say, rest: say, actions: [], notice: null, timing: { model: 0, tier: 'aninda' } };
+  }
+  let say;
+  const actions = [];
+  if (!isOnline(dev)) say = `${dev.name} şu an bağlı değil; tarayıcı komutunu gönderemedim.`;
+  else {
+    const req = Math.random().toString(36).slice(2, 12);
+    await queuePc(store, [{ do: 'tarayici', req, ...it }]);
+    say = nowSay(it.op);
+    actions.push({ type: 'browser', id: req, op: it.op });
+  }
+  await saveTurn(store, history, text, say);
+  return { reply: say, rest: say, actions, notice: null, timing: { model: 0, tier: 'aninda' } };
 }
 
 const STORE_RE = /(?:^|[^\p{L}])(?:trendyol|ma[ğg]aza)/iu;
@@ -1296,7 +1325,7 @@ export async function handle(req, store) {
     if (!config) return json({ error: 'Kurulum yapılmamış.' }, 409);
 
     // Bilgisayar yardimcisinin kendi uc noktalari: sifre degil cihaz anahtari ister
-    if (['/api/pc/poll', '/api/pc/result', '/api/pc/hello', '/api/pc/bridge', '/api/pc/approval', '/api/pc/dev'].includes(path)) {
+    if (['/api/pc/poll', '/api/pc/result', '/api/pc/hello', '/api/pc/bridge', '/api/pc/approval', '/api/pc/dev', '/api/pc/browser'].includes(path)) {
       const dev = await deviceFromRequest(store, req);
       if (!dev) return json({ error: 'Cihaz anahtarı geçersiz.' }, 401);
       if (path === '/api/pc/poll' && req.method === 'GET') {
@@ -1316,12 +1345,15 @@ export async function handle(req, store) {
       }
       if (path === '/api/pc/hello') {
         const info = helloInfo(body);
+        const br = browserHello(body.bridge?.browser);
+        if (br) info.browser = br;
         await deviceHello(store, dev, info);
         if (info.beyin) await flushTasks(store); // bekleyen gorevler Drive klasorune yazilsin
         return json({ ok: true });
       }
       if (path === '/api/pc/approval') return json(await createApproval(store, dev, body));
       if (path === '/api/pc/dev') return json(await devPart(store, body, dev.id));
+      if (path === '/api/pc/browser') return json(await saveBrowserResult(store, body));
       return json(await bridgePart(store, body, dev.id));
     }
 
@@ -1596,6 +1628,12 @@ export async function handle(req, store) {
 
     // Bilgisayar yardimcisi yonetimi (Ayarlar ekranindan, sifreyle)
     if (path === '/api/pc' && req.method === 'GET') return json(await pcStatus(store));
+    if (path === '/api/browser' && req.method === 'GET') return json(await browserState(store));
+    if (path === '/api/browser/shot' && req.method === 'GET') {
+      const img = await browserShot(store, url.searchParams.get('n'));
+      if (!img) return json({ error: 'Görüntü yok (yalnızca son birkaç görüntü saklanır).' }, 404);
+      return new Response(img, { headers: { 'content-type': 'image/jpeg', 'cache-control': 'private, no-store', 'x-content-type-options': 'nosniff' } });
+    }
     if (path === '/api/pc/pair' && req.method === 'POST') {
       const body = await req.json().catch(() => ({}));
       try {

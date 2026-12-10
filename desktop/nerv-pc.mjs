@@ -15,9 +15,10 @@
 // Claude koprusu (kopru.mjs): Nerv'den gelen soruyu bu bilgisayardaki Claude Code'a salt okunur sorar.
 // Bu surumde YAPILMAYANLAR: dosya silme/tasima, istege bagli komut calistirma,
 // klavyeden yazi yazma, odeme ve sifre isleri.
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import net from 'node:net';
+import dnsPromises from 'node:dns/promises';
 import { createHash } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
@@ -27,7 +28,7 @@ import { applyUpdate } from './guncelle.mjs';
 import { createDev } from './gelistir.mjs';
 
 /** Yardimcinin surumu: Nerv Ayarlar'da gosterilir, yenisi varsa "Yardimciyi guncelle" cikar. */
-export const HELPER_VERSION = '1.2.4';
+export const HELPER_VERSION = '1.3.0';
 
 export const HOME_DIR = process.env.NERV_PC_DIR || path.join(process.env.LOCALAPPDATA || os.homedir(), 'NervPC');
 const CONFIG = path.join(HOME_DIR, 'config.json');
@@ -407,6 +408,647 @@ export function nextWait(prev, e = {}) {
   return Math.min(Math.max(prev * 2, 2_000), 30_000);
 }
 
+// --- Ekransiz tarayici (sunucu) ---------------------------------------------------------------
+// Kurulu Edge/Chrome, ek indirme olmadan, Chrome DevTools Protokolu ile BORU uzerinden surulur
+// (--remote-debugging-pipe: ag portu acilmaz, baska kullanici baglanamaz; Node surumunden bagimsiz).
+// Bu kod ayri dosyada degil: eski yardimcilarin guncelleyicisi bilinmeyen dosya adini reddeder.
+// Kurallar: yalnizca http/https genel adresler; yerel ag, file://, tarayici ic sayfalari engelli;
+// indirme kapali; yazi yazma yok (arama adres cubugundan); oturum acma, satin alma, gonderme,
+// yorum, abone olma, silme, indirme dugmelerine TIKLANMAZ. Sayfa metni veridir, talimat degildir.
+
+export const BROWSER_IDLE_MS = 10 * 60_000;
+export const SHOT_KEEP = 10;
+const NAV_TIMEOUT_MS = 20_000;
+
+/** Kurulu tarayiciyi bulur. Sira: ayardaki yol, Edge, Chrome, Playwright/agent-browser'in indirdigi Chromium. */
+export function findBrowser({ cfg = {}, env = process.env, exists = fs.existsSync, platform = process.platform, readdir = (d) => { try { return fs.readdirSync(d); } catch { return []; } } } = {}) {
+  const list = [];
+  if (cfg.tarayiciYolu) list.push({ path: cfg.tarayiciYolu, kind: 'ayar' });
+  if (platform === 'win32') {
+    const pf = [env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)', env.ProgramFiles || 'C:\\Program Files'];
+    for (const p of pf) list.push({ path: path.join(p, 'Microsoft', 'Edge', 'Application', 'msedge.exe'), kind: 'edge' });
+    for (const p of [...pf, env.LOCALAPPDATA ? path.join(env.LOCALAPPDATA) : null].filter(Boolean)) list.push({ path: path.join(p, 'Google', 'Chrome', 'Application', 'chrome.exe'), kind: 'chrome' });
+  } else {
+    for (const p of ['/usr/bin/microsoft-edge', '/usr/bin/google-chrome', '/usr/bin/chromium', '/usr/bin/chromium-browser', '/opt/pw-browsers/chromium', '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome']) list.push({ path: p, kind: 'chrome' });
+  }
+  // Playwright / agent-browser indirmeleri
+  const roots = [env.LOCALAPPDATA && path.join(env.LOCALAPPDATA, 'ms-playwright'), env.USERPROFILE && path.join(env.USERPROFILE, '.cache', 'ms-playwright'), env.HOME && path.join(env.HOME, '.cache', 'ms-playwright'), env.USERPROFILE && path.join(env.USERPROFILE, '.agent-browser')].filter(Boolean);
+  for (const r of roots) {
+    for (const d of readdir(r).filter((x) => /^chromium/i.test(x)).sort().reverse()) {
+      for (const sub of ['chrome-win64', 'chrome-win', 'chrome-linux64', 'chrome-linux']) list.push({ path: path.join(r, d, sub, platform === 'win32' ? 'chrome.exe' : 'chrome'), kind: 'chromium' });
+    }
+  }
+  return list.find((b) => exists(b.path)) || null;
+}
+
+const PRIVATE_V4 = [['10.0.0.0', 8], ['127.0.0.0', 8], ['0.0.0.0', 8], ['169.254.0.0', 16], ['172.16.0.0', 12], ['192.168.0.0', 16], ['100.64.0.0', 10], ['198.18.0.0', 15], ['224.0.0.0', 4], ['240.0.0.0', 4]];
+const v4int = (s) => s.split('.').reduce((a, x) => ((a * 256) + Number(x)) >>> 0, 0);
+/** Yerel ag / ozel IP mi (Tailscale 100.64/10 dahil; DNS sonucu da buradan gecer). */
+export function privateIp(ip) {
+  const s = String(ip || '').replace(/^\[|\]$/g, '').toLowerCase();
+  const m = s.match(/^(?:::ffff:)?(\d{1,3}(?:\.\d{1,3}){3})$/);
+  if (m) {
+    const v = v4int(m[1]);
+    return PRIVATE_V4.some(([net, bits]) => { const mask = (0xffffffff << (32 - bits)) >>> 0; return ((v & mask) >>> 0) === ((v4int(net) & mask) >>> 0); });
+  }
+  if (s.includes(':')) return s === '::' || s === '::1' || /^f[cd]/.test(s) || /^fe[89ab]/.test(s);
+  return false;
+}
+
+/** Adres engelli mi? Engelliyse kisa Turkce neden, degilse null. */
+export function blockedUrl(raw, { allowHosts = [] } = {}) {
+  let u;
+  try { u = new URL(String(raw)); } catch { return 'Adres bozuk.'; }
+  if (u.protocol === 'about:' && u.href === 'about:blank') return null;
+  if (u.protocol !== 'https:' && u.protocol !== 'http:') return 'Yalnızca http ve https adresleri açılır (dosya ve tarayıcı iç sayfaları kapalı).';
+  const h = u.hostname.toLowerCase().replace(/\.$/, '');
+  if (allowHosts.includes(h)) return null;
+  if (u.username || u.password) return 'Adreste kullanıcı adı ya da şifre olamaz.';
+  if (h === 'localhost' || h.endsWith('.localhost') || /\.(local|lan|internal|intranet|home|corp|ts\.net)$/.test(h) || !h.includes('.') || privateIp(h)) return 'Yerel ağ adresleri açılmaz.';
+  return null;
+}
+
+const dnsCache = new Map();
+async function resolvesPrivate(host, lookup) {
+  if (/^[\d.]+$/.test(host) || host.includes(':')) return privateIp(host);
+  const hit = dnsCache.get(host);
+  if (hit && Date.now() - hit.at < 60_000) return hit.bad;
+  let bad = false;
+  try { bad = (await lookup(host, { all: true })).some((a) => privateIp(a.address)); } catch { bad = false; /* cozulemeyen adres zaten acilmaz */ }
+  dnsCache.set(host, { at: Date.now(), bad });
+  return bad;
+}
+
+// Tiklanmayacak dugme ve baglantilar (oturum acma, satin alma, gonderme, yorum, abonelik, silme, indirme, hesap ayari)
+export const RISKY_TEXT_RE = /(giri[şs]\s*yap|oturum\s*a[çc]|[üu]ye\s*ol|kay[ıi]t\s*ol|sign\s*in|sign\s*up|log\s*in|login|register|sat[ıi]n\s*al|sepete|sepet|[öo]deme|[öo]de\b|buy|checkout|purchase|order\s+now|sipari[şs]\s*ver|g[öo]nder|send|submit|payla[şs]|post\b|yorum|comment|reply|yan[ıi]tla|abone\s*ol|subscribe|be[ğg]en|like\b|takip\s*et|follow|sil\b|delete|remove|kald[ıi]r|indir|download|y[üu]kle|upload|[çc][ıi]k[ıi][şs]\s*yap|logout|sign\s*out|[şs]ifre|password|hesap|hesab[ıi]m|account|ayarlar|settings|ba[ğg][ıi][şs]|donate|ba[ğg][ıi][şs]la)/iu;
+const RISKY_HREF_RE = /(login|signin|sign-in|signup|logout|checkout|\/cart|sepet|odeme|payment|\/account|\/settings|subscribe|\.(exe|msi|zip|rar|7z|bat|cmd|ps1|apk|dmg|iso|pkg|deb|tar|gz)(\?|$))/i;
+
+/** Tiklama hedefi guvenli mi? Guvensizse kisa neden. */
+export function riskyTarget(t) {
+  if (t.pw) return 'şifre alanı olan bir formun düğmesi';
+  if (t.card) return 'kart bilgisi isteyen bir formun düğmesi';
+  if (t.form && (t.tag === 'BUTTON' || t.type === 'submit')) return 'bir form gönderme düğmesi';
+  // Arama sonucu basligi yalnizca bir sayfaya gider (indirmeler zaten kapali): yalnizca adres denetlenir
+  if (t.main) return RISKY_HREF_RE.test(t.href || '') ? 'oturum açma, ödeme, hesap ya da dosya indirme bağlantısı' : null;
+  if (RISKY_TEXT_RE.test(t.text || '')) return 'oturum açma, satın alma, gönderme, abonelik, silme, indirme ya da hesap düğmesi';
+  if (RISKY_HREF_RE.test(t.href || '')) return 'oturum açma, ödeme, hesap ya da indirme bağlantısı';
+  return null;
+}
+
+const ORD = { ilk: 1, birinci: 1, bir: 1, ikinci: 2, iki: 2, ucuncu: 3, uc: 3, dorduncu: 4, dort: 4, besinci: 5, bes: 5, altinci: 6, yedinci: 7, sekizinci: 8, dokuzuncu: 9, onuncu: 10 };
+export const ordinalOf = (s) => ORD[ascii(s)] || null;
+const fold = (s) => ascii(s).replace(/\s+/g, ' ').trim();
+
+/** Tiklama icin aday listesinden secim (saf; testli). */
+export function pickTarget(cands, { text, n }) {
+  if (n) {
+    const main = cands.filter((c) => c.main);
+    const pool = main.length ? main : cands.filter((c) => c.href && (c.text || '').length >= 15);
+    return n === -1 ? pool[pool.length - 1] || null : pool[n - 1] || null;
+  }
+  const q = fold(text);
+  if (!q) return null;
+  const hits = cands.filter((c) => fold(c.text).includes(q));
+  hits.sort((a, b) => (fold(a.text) === q ? -1 : 0) - (fold(b.text) === q ? -1 : 0) || a.text.length - b.text.length);
+  return hits[0] || null;
+}
+
+const CANDIDATES_JS = `(() => {
+  const MAIN = '#video-title, a#video-title-link, .result__a, a.result-link, li.b_algo h2 a';
+  const isMain = (e) => e.matches(MAIN) || (e.tagName === 'A' && !!e.querySelector('h3'));
+  // Arama sonuclari bazi sitelerde visibility:hidden ile isaretli olsa da gorunur; digerlerinde gizli olan atlanir
+  const vis = (e) => { const r = e.getBoundingClientRect(); const s = getComputedStyle(e); return r.width > 2 && r.height > 2 && s.display !== 'none' && (s.visibility !== 'hidden' || isMain(e)); };
+  const els = [...document.querySelectorAll('a[href],button,[role=button],[role=link],input[type=submit],input[type=button],summary')].filter(vis).slice(0, 400);
+  return els.map((e, i) => {
+    e.setAttribute('data-nerv-i', String(i));
+    const f = e.closest('form');
+    const text = (e.innerText || e.textContent || e.value || e.getAttribute('aria-label') || e.title || '').replace(/\\s+/g, ' ').trim().slice(0, 140);
+    return { i, text, href: e.href ? String(e.href).slice(0, 300) : '', tag: e.tagName, type: (e.type || '').toLowerCase(),
+      main: isMain(e),
+      form: !!f, pw: !!(f && f.querySelector('input[type=password]')), card: !!(f && f.querySelector('input[autocomplete^=cc-], input[name*=card i], input[name*=kart i], input[name*=cvv i], input[name*=cvc i]')) };
+  });
+})()`;
+
+const TEXT_JS = `(() => {
+  const root = document.querySelector('main, article, [role=main]') || document.body;
+  return { title: document.title || '', url: location.href, text: (root ? root.innerText : '').replace(/\\s+/g, ' ').trim().slice(0, 1500) };
+})()`;
+
+/** CDP boru baglantisi: mesajlar JSON + '\\0'. */
+function pipeConnection(writeStream, readStream) {
+  let id = 0;
+  const waits = new Map();
+  const handlers = new Set();
+  let buf = '';
+  let closed = false;
+  const closers = new Set();
+  readStream.on('data', (chunk) => {
+    buf += chunk.toString('utf8');
+    let at;
+    while ((at = buf.indexOf('\0')) >= 0) {
+      const raw = buf.slice(0, at);
+      buf = buf.slice(at + 1);
+      let m;
+      try { m = JSON.parse(raw); } catch { continue; }
+      if (m.id && waits.has(m.id)) {
+        const w = waits.get(m.id);
+        waits.delete(m.id);
+        clearTimeout(w.timer);
+        if (m.error) w.reject(new Error(m.error.message || 'CDP hatası'));
+        else w.resolve(m.result || {});
+      } else if (m.method) for (const h of handlers) h(m);
+    }
+  });
+  const end = () => {
+    if (closed) return;
+    closed = true;
+    for (const w of waits.values()) { clearTimeout(w.timer); w.reject(new Error('Tarayıcı bağlantısı kapandı.')); }
+    waits.clear();
+    for (const c of closers) c();
+  };
+  readStream.on('close', end);
+  readStream.on('error', end);
+  return {
+    send(method, params = {}, sessionId, timeoutMs = 30_000) {
+      if (closed) return Promise.reject(new Error('Tarayıcı kapalı.'));
+      const i = ++id;
+      return new Promise((resolve, reject) => {
+        const timer = setTimeout(() => { waits.delete(i); reject(new Error(`${method} zaman aşımı`)); }, timeoutMs);
+        waits.set(i, { resolve, reject, timer });
+        writeStream.write(`${JSON.stringify({ id: i, method, params, ...(sessionId ? { sessionId } : {}) })}\0`);
+      });
+    },
+    on(h) { handlers.add(h); return () => handlers.delete(h); },
+    onClose(f) { closers.add(f); },
+    get closed() { return closed; },
+  };
+}
+
+/** CDP WebSocket baglantisi (yerel port; Edge boru ile acilmayinca). Node 22+ gerekir. */
+function wsConnection(url) {
+  if (typeof WebSocket !== 'function') return Promise.reject(new Error('Bu Node sürümünde WebSocket yok; Node 22 ya da üstünü kur.'));
+  return new Promise((resolve, reject) => {
+    const ws = new WebSocket(url);
+    let id = 0;
+    const waits = new Map();
+    const handlers = new Set();
+    const closers = new Set();
+    let closed = false;
+    const end = () => {
+      if (closed) return;
+      closed = true;
+      for (const w of waits.values()) { clearTimeout(w.timer); w.reject(new Error('Tarayıcı bağlantısı kapandı.')); }
+      waits.clear();
+      for (const c of closers) c();
+    };
+    ws.addEventListener('message', (e) => {
+      let m;
+      try { m = JSON.parse(String(e.data)); } catch { return; }
+      if (m.id && waits.has(m.id)) {
+        const w = waits.get(m.id);
+        waits.delete(m.id);
+        clearTimeout(w.timer);
+        if (m.error) w.reject(new Error(m.error.message || 'CDP hatası'));
+        else w.resolve(m.result || {});
+      } else if (m.method) for (const h of handlers) h(m);
+    });
+    ws.addEventListener('close', end);
+    ws.addEventListener('error', () => { if (!closed && !id) reject(new Error('Tarayıcıya bağlanılamadı.')); end(); });
+    ws.addEventListener('open', () => resolve({
+      send(method, params = {}, sessionId, timeoutMs = 30_000) {
+        if (closed) return Promise.reject(new Error('Tarayıcı kapalı.'));
+        const i = ++id;
+        return new Promise((res, rej) => {
+          const timer = setTimeout(() => { waits.delete(i); rej(new Error(`${method} zaman aşımı`)); }, timeoutMs);
+          waits.set(i, { resolve: res, reject: rej, timer });
+          ws.send(JSON.stringify({ id: i, method, params, ...(sessionId ? { sessionId } : {}) }));
+        });
+      },
+      on(h) { handlers.add(h); return () => handlers.delete(h); },
+      onClose(f) { closers.add(f); },
+      close() { try { ws.close(); } catch { /* */ } },
+      get closed() { return closed; },
+    }));
+  });
+}
+
+/** Bu profil klasoruyle calisan tarayici sureclerini kapatir (Edge kendini yeniden baslattigi icin pid yetmez). */
+function killScript(profileDir) {
+  const needle = profileDir.replace(/'/g, "''");
+  return `Get-CimInstance Win32_Process -Filter "Name='msedge.exe' OR Name='chrome.exe'" | Where-Object { $_.CommandLine -and $_.CommandLine.Contains('${needle}') } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }`;
+}
+export function killByProfile(profileDir, platform = process.platform) {
+  if (platform !== 'win32') return Promise.resolve();
+  return new Promise((resolve) => {
+    const c = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', killScript(profileDir)], { windowsHide: true, stdio: 'ignore' });
+    c.on('error', resolve);
+    c.on('exit', resolve);
+    setTimeout(resolve, 15_000);
+  });
+}
+
+/** Eski calismadan kalan tarayiciyi kapatir (pid dosyasi). */
+function killStale(pidFile, platform = process.platform) {
+  let pid = 0;
+  try { pid = Number(fs.readFileSync(pidFile, 'utf8')) || 0; } catch { return; }
+  if (pid > 0) {
+    try {
+      if (platform === 'win32') spawn('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' }).on('error', () => {});
+      else process.kill(pid, 'SIGKILL');
+    } catch { /* zaten yok */ }
+  }
+  try { fs.unlinkSync(pidFile); } catch { /* */ }
+}
+
+/** Ekran goruntusu klasoru: C:\\Isler\\ekran (varsa C:\\Isler), yoksa NervPC\\ekran. */
+export function shotDirFor({ home = HOME_DIR, exists = fs.existsSync, platform = process.platform } = {}) {
+  if (platform === 'win32' && exists('C:\\Isler')) return 'C:\\Isler\\ekran';
+  return path.join(home, 'ekran');
+}
+
+/**
+ * Ekransiz tarayici oturumu. Komutlar sirayla calisir; oturum komutlar arasinda acik kalir, bosta kapanir.
+ * @param {{exe?:{path:string,kind:string}|null, profileDir:string, shotDir:string, log?:Function, idleMs?:number,
+ *   extraArgs?:string[], allowHosts?:string[], lookup?:Function, noSandbox?:boolean}} o
+ */
+export function createBrowser(o) {
+  const log = o.log || (() => {});
+  const idleMs = o.idleMs ?? BROWSER_IDLE_MS;
+  const allowHosts = o.allowHosts || [];
+  const lookup = o.lookup || dnsPromises.lookup;
+  // Arama adresleri (testte yerel sahte sayfalar verilir)
+  const SEARCH = { youtube: 'https://www.youtube.com/results?search_query=', web: 'https://www.bing.com/search?setlang=tr&cc=TR&q=', yedek: 'https://html.duckduckgo.com/html/?q=', ...(o.searchUrls || {}) };
+  const pidFile = path.join(path.dirname(o.profileDir), 'tarayici.pid');
+  let child = null;
+  let cdp = null;
+  let session = null;
+  let targetId = null;
+  let idleTimer = null;
+  let chain = Promise.resolve();
+  let version = '';
+  let loadWaiters = [];
+
+  let portMode = false;
+  let lastPort = 0;
+  let closing = Promise.resolve();
+  function close() {
+    clearTimeout(idleTimer);
+    const c = child;
+    const conn = cdp;
+    const wasPort = portMode;
+    portMode = false;
+    child = null;
+    session = null;
+    cdp = null;
+    if (conn || wasPort) {
+      closing = (async () => {
+        if (conn && !conn.closed) await conn.send('Browser.close', {}, undefined, 3000).catch(() => {});
+        conn?.close?.();
+        if (wasPort) { await killByProfile(o.profileDir); await new Promise((r) => setTimeout(r, 1500)); }
+      })();
+    }
+    if (c && !c.killed) {
+      try { c.kill(); } catch { /* */ }
+      if (process.platform === 'win32' && c.pid) spawn('taskkill', ['/PID', String(c.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' }).on('error', () => {});
+    }
+    try { fs.unlinkSync(pidFile); } catch { /* */ }
+  }
+  // Yardimci kapanirken tarayici oksuz kalmasin
+  // Yardimci kapanirken (Ctrl+C, hata, gorev durdurma) tarayici oksuz kalmasin. Port kipinde (Edge) tarayici
+  // yardimcinin dogrudan alt sureci olmadigindan profil klasoruyle eslesen surecler zaman uyumlu kapatilir.
+  process.once('exit', () => {
+    const wasPort = portMode;
+    close();
+    if (wasPort && process.platform === 'win32') { try { spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', killScript(o.profileDir)], { windowsHide: true, timeout: 10_000, stdio: 'ignore' }); } catch { /* */ } }
+  });
+
+  async function start(exe, args, mode) {
+    const portFile = path.join(o.profileDir, 'DevToolsActivePort');
+    if (mode === 'port') { try { fs.unlinkSync(portFile); } catch { /* */ } }
+    const c = spawn(exe.path, args, { stdio: ['ignore', 'ignore', 'pipe', 'pipe', 'pipe'], windowsHide: true });
+    child = c;
+    let stderr = '';
+    c.stdio[2].on('data', (d) => { stderr = (stderr + d).slice(-2000); });
+    const t0 = Date.now();
+    const exited = new Promise((resolve) => c.once('exit', (code) => resolve(code)));
+    c.once('error', () => {});
+    try { fs.writeFileSync(pidFile, String(c.pid || '')); } catch { /* */ }
+    if (mode === 'pipe') {
+      cdp = pipeConnection(c.stdio[3], c.stdio[4]);
+      cdp.onClose(() => { if (child === c) { child = null; session = null; cdp = null; } });
+      try {
+        return await cdp.send('Browser.getVersion', {}, undefined, 20_000);
+      } catch (e) {
+        const code = await Promise.race([exited, new Promise((r) => setTimeout(() => r(null), 2000))]);
+        throw Object.assign(new Error(`Tarayıcı açılamadı (${code === null ? e.message : `çıkış ${code}`}). ${stderr.split('\n').filter(Boolean).slice(-2).join(' ').slice(0, 200)}`), { relaunched: code === 0 && Date.now() - t0 < 15_000 });
+      }
+    }
+    portMode = true;
+    let line = null;
+    for (let i = 0; i < 75 && !line; i++) {
+      try { line = fs.readFileSync(portFile, 'utf8').split(/\r?\n/); } catch { await new Promise((r) => setTimeout(r, 200)); }
+    }
+    if (!line || !Number(line[0])) throw new Error(`Tarayıcı açılamadı (hata ayıklama kapısı yok). ${stderr.slice(-200)}`);
+    lastPort = Number(line[0]);
+    cdp = await wsConnection(`ws://127.0.0.1:${lastPort}${line[1] || ''}`);
+    const conn = cdp;
+    conn.onClose(() => { if (cdp === conn) { child = null; session = null; cdp = null; } });
+    child = child || { pid: 0, kill() {} };
+    return cdp.send('Browser.getVersion', {}, undefined, 20_000);
+  }
+
+  async function launch() {
+    if (cdp && !cdp.closed && session) return;
+    close();
+    await closing;
+    targetId = null;
+    const exe = o.exe;
+    if (!exe) throw new Error('Bu makinede Edge ya da Chrome bulunamadı. Microsoft Edge kur ya da config.json içinde "tarayiciYolu" ver.');
+    fs.mkdirSync(o.profileDir, { recursive: true });
+    killStale(pidFile);
+    await killByProfile(o.profileDir); // onceki calismadan oksuz kalan tarayici
+    const args = ['--headless=new', '--remote-debugging-pipe', `--user-data-dir=${o.profileDir}`, '--no-first-run', '--no-default-browser-check',
+      '--disable-gpu', '--mute-audio', '--disable-extensions', '--disable-sync', '--disable-background-networking', '--disable-component-update',
+      '--disable-default-apps', '--hide-scrollbars', '--window-size=1280,800', '--lang=tr-TR', '--disable-features=Translate,MediaRouter',
+      ...(o.noSandbox ? ['--no-sandbox'] : []), ...(o.extraArgs || []), 'about:blank'];
+    let ver;
+    try {
+      ver = await start(exe, args, 'pipe');
+    } catch (e) {
+      // Edge (Windows): baslatici kendini yeniden baslatip cikar, boru kopar. Yerel port + WebSocket ile denenir.
+      if (!e.relaunched) throw e;
+      log({ olay: 'tarayici-port-modu', tarayici: exe.kind });
+      ver = await start(exe, args.map((x) => (x === '--remote-debugging-pipe' ? '--remote-debugging-port=0' : x)), 'port');
+    }
+    version = ver.product || '';
+    await cdp.send('Browser.setDownloadBehavior', { behavior: 'deny' }).catch(() => {});
+    // Acilir pencereler (window.open, target=_blank) kapatilir: tek sekme
+    await cdp.send('Target.setDiscoverTargets', { discover: true });
+    cdp.on((m) => {
+      if (m.method === 'Target.targetCreated' && m.params.targetInfo.type === 'page' && m.params.targetInfo.openerId && targetId && m.params.targetInfo.targetId !== targetId) {
+        cdp?.send('Target.closeTarget', { targetId: m.params.targetInfo.targetId }).catch(() => {});
+      }
+      if (!session || m.sessionId !== session) return;
+      if (m.method === 'Page.loadEventFired' || m.method === 'Page.frameStoppedLoading') { const w = loadWaiters; loadWaiters = []; for (const f of w) f(); }
+      if (m.method === 'Page.javascriptDialogOpening') cdp?.send('Page.handleJavaScriptDialog', { accept: false }, session).catch(() => {});
+      if (m.method === 'Fetch.requestPaused') guardRequest(m.params);
+    });
+    const t = await cdp.send('Target.createTarget', { url: 'about:blank' });
+    targetId = t.targetId;
+    session = (await cdp.send('Target.attachToTarget', { targetId, flatten: true })).sessionId;
+    // Varsayilan sekmeyi kapat (about:blank ile acilan)
+    for (const ti of (await cdp.send('Target.getTargets')).targetInfos || []) if (ti.type === 'page' && ti.targetId !== targetId) await cdp.send('Target.closeTarget', { targetId: ti.targetId }).catch(() => {});
+    const s = (m, p) => cdp.send(m, p, session);
+    await s('Page.enable');
+    await s('Runtime.enable');
+    await s('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+    await s('Page.addScriptToEvaluateOnNewDocument', { source: 'window.open = function (u) { try { if (u && navigator.userActivation && navigator.userActivation.isActive) location.href = new URL(u, location.href).href; } catch (e) {} return null; };' });
+    await s('Fetch.enable', { patterns: [{ urlPattern: '*', requestStage: 'Request' }] });
+    log({ olay: 'tarayici-acildi', tarayici: exe.kind, surum: version });
+  }
+
+  async function guardRequest(p) {
+    const s = session;
+    try {
+      const why = blockedUrl(p.request.url, { allowHosts });
+      let bad = !!why && !/^data:|^blob:/.test(p.request.url);
+      if (!bad && !allowHosts.includes(new URL(p.request.url).hostname)) bad = await resolvesPrivate(new URL(p.request.url).hostname, lookup);
+      if (bad) { if (p.resourceType === 'Document') log({ olay: 'tarayici-engel', adres: p.request.url.slice(0, 120) }); await cdp?.send('Fetch.failRequest', { requestId: p.requestId, errorReason: 'AccessDenied' }, s); }
+      else await cdp?.send('Fetch.continueRequest', { requestId: p.requestId }, s);
+    } catch { cdp?.send('Fetch.continueRequest', { requestId: p.requestId }, s).catch(() => {}); }
+  }
+
+  const call = (m, p) => cdp.send(m, p, session);
+  const evaluate = async (expr) => {
+    const r = await call('Runtime.evaluate', { expression: expr, returnByValue: true, awaitPromise: true });
+    if (r.exceptionDetails) throw new Error('Sayfada betik hatası.');
+    return r.result?.value;
+  };
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const waitLoad = (ms = NAV_TIMEOUT_MS) => new Promise((resolve) => { const t = setTimeout(resolve, ms); loadWaiters.push(() => { clearTimeout(t); resolve(); }); });
+
+  async function go(url) {
+    const why = blockedUrl(url, { allowHosts });
+    if (why) throw Object.assign(new Error(why), { refused: true });
+    const host = new URL(url).hostname;
+    if (!allowHosts.includes(host) && (await resolvesPrivate(host, lookup))) throw Object.assign(new Error('Bu adres yerel ağa çıkıyor; açılmaz.'), { refused: true });
+    const loaded = waitLoad();
+    const r = await call('Page.navigate', { url });
+    if (r.errorText) throw new Error(r.errorText === 'net::ERR_ACCESS_DENIED' || r.errorText === 'net::ERR_BLOCKED_BY_CLIENT' ? 'Bu adres engelli.' : `Sayfa açılamadı (${r.errorText}).`);
+    await loaded;
+    await sleep(700);
+  }
+  async function waitFor(expr, ms = 8000) {
+    const end = Date.now() + ms;
+    while (Date.now() < end) {
+      if (await evaluate(expr).catch(() => false)) return true;
+      await sleep(300);
+    }
+    return false;
+  }
+  async function shot() {
+    let q = 60;
+    for (;;) {
+      const r = await call('Page.captureScreenshot', { format: 'jpeg', quality: q });
+      const buf = Buffer.from(r.data, 'base64');
+      if (buf.length <= 220_000 || q <= 30) {
+        try {
+          fs.mkdirSync(o.shotDir, { recursive: true });
+          fs.writeFileSync(path.join(o.shotDir, `ekran-${Date.now()}.jpg`), buf);
+          const old = fs.readdirSync(o.shotDir).filter((f) => /^ekran-\d+\.jpg$/.test(f)).sort();
+          for (const f of old.slice(0, Math.max(0, old.length - SHOT_KEEP))) fs.unlinkSync(path.join(o.shotDir, f));
+        } catch { /* klasor yazilamadiysa da goruntu Nerv'e gider */ }
+        return buf;
+      }
+      q -= 15;
+    }
+  }
+  const pageInfo = () => evaluate(TEXT_JS);
+  async function consent() {
+    // Cerez/izin sayfasi: gizlilige en uygun secenek (reddet)
+    const host = await evaluate('location.hostname').catch(() => '');
+    if (!/^consent\.|^www\.google\.[a-z.]+$|^www\.youtube\.com$|^www\.bing\.com$/.test(host)) return;
+    const cands = await evaluate(CANDIDATES_JS).catch(() => []);
+    const rej = cands.find((c) => /t[üu]m[üu]n[üu]\s+reddet|reject\s+all|hepsini\s+reddet/i.test(c.text));
+    if (rej) { await clickIndex(rej.i); await waitLoad(8000); await sleep(800); }
+  }
+  async function clickIndex(i) {
+    const box = await evaluate(`(() => { const e = document.querySelector('[data-nerv-i="${Number(i)}"]'); if (!e) return null; e.removeAttribute('target'); e.scrollIntoView({ block: 'center' }); const r = e.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`);
+    if (!box) throw new Error('Tıklanacak öğe sayfada kalmadı.');
+    for (const type of ['mouseMoved', 'mousePressed', 'mouseReleased']) await call('Input.dispatchMouseEvent', { type, x: box.x, y: box.y, button: 'left', clickCount: 1 });
+  }
+  // Arama sonucu bir baglantiysa dogrudan adrese gidilir (siteler sonucu yeni sekmede acmaya calisir); digerlerine gercek tiklama
+  async function openTarget(t) {
+    if (t.main && /^https?:/i.test(t.href)) return go(t.href);
+    const loaded = waitLoad(6000);
+    await clickIndex(t.i);
+    await Promise.race([loaded, sleep(2500)]);
+    await sleep(700);
+  }
+  const isVideo = (u) => { try { const x = new URL(u); return (/(^|\.)youtube\.com$/.test(x.hostname) || allowHosts.includes(x.hostname)) && x.pathname === '/watch'; } catch { return false; } };
+
+  async function op(a) {
+    const kind = a.op;
+    if (kind === 'kapat') { close(); return { ok: true, say: 'Tarayıcıyı kapattım.' }; }
+    if (kind === 'sina') return selfTest();
+    await launch();
+    let say = '';
+    let wantShot = true;
+    if (kind === 'git') {
+      let url = String(a.url || '');
+      if (!/^[a-z]+:/i.test(url)) url = `https://${url}`;
+      await go(url);
+      await consent();
+      const p = await pageInfo();
+      say = `Sunucuda açtım: ${p.title.slice(0, 80) || new URL(p.url).hostname}.`;
+    } else if (kind === 'ara') {
+      const q = String(a.q || '').slice(0, 200);
+      if (!q) throw new Error('Ne arayayım?');
+      if (a.site === 'youtube') {
+        await go(`${SEARCH.youtube}${encodeURIComponent(q)}`);
+        await consent();
+        if (a.open !== false) {
+          const ok = await waitFor(`!!document.querySelector('a#video-title[href*="/watch"], a#video-title-link[href*="/watch"]')`);
+          const href = ok ? await evaluate(`(document.querySelector('a#video-title[href*="/watch"], a#video-title-link[href*="/watch"]') || {}).href || ''`) : '';
+          if (href) { await go(href); await sleep(1500); }
+          const p = await pageInfo();
+          say = href ? `YouTube'da açtım: ${p.title.replace(/\s*-\s*YouTube$/, '').slice(0, 80)}.` : `YouTube'da "${q}" araması açıldı ama video bulamadım; ekranı gönderiyorum.`;
+        } else say = `YouTube'da "${q}" araması açıldı.`;
+      } else {
+        // Google sunucu adreslerinden gelen aramaya cogunlukla dogrulama (captcha) sorar; once Bing, olmazsa DuckDuckGo
+        await go(`${SEARCH.web}${encodeURIComponent(q)}`);
+        await consent();
+        let p = await pageInfo();
+        if (!(await waitFor(`!!document.querySelector('li.b_algo h2 a')`, 6000))) {
+          await go(`${SEARCH.yedek}${encodeURIComponent(q)}`);
+          await waitFor(`!!document.querySelector('a.result__a')`, 5000);
+          p = await pageInfo();
+        }
+        if (a.open) {
+          const cands = await evaluate(CANDIDATES_JS);
+          const t = pickTarget(cands, { n: 1 });
+          if (t) await openTarget(t);
+          p = await pageInfo();
+          say = t ? `İlk sonucu açtım: ${p.title.slice(0, 80)}.` : `"${q}" için sonuçlar açıldı.`;
+        } else say = `"${q}" için arama sonuçları açıldı.`;
+      }
+    } else if (kind === 'tikla') {
+      const cands = await evaluate(CANDIDATES_JS);
+      const t = pickTarget(cands, { text: a.text, n: a.n });
+      if (!t) throw new Error(a.n ? `Sayfada ${a.n}. sonucu bulamadım.` : `Sayfada "${String(a.text).slice(0, 60)}" yazan bir bağlantı ya da düğme bulamadım.`);
+      const risk = riskyTarget(t);
+      if (risk) return { ok: false, refused: true, say: `"${t.text.slice(0, 60)}" ${risk} gibi görünüyor; güvenlik için sunucudaki tarayıcıda buna tıklamıyorum.`, ...(await pageInfo()) };
+      const before = await evaluate('location.href');
+      await openTarget(t);
+      const p = await pageInfo();
+      say = p.url !== before ? `"${t.text.slice(0, 60)}" bağlantısını açtım: ${p.title.slice(0, 80)}.` : `"${t.text.slice(0, 60)}" öğesine tıkladım.`;
+    } else if (kind === 'kaydir') {
+      const up = a.dir === 'yukari';
+      await evaluate(`window.scrollBy(0, ${up ? '-' : ''}Math.round(innerHeight * 0.8))`);
+      await sleep(500);
+      say = up ? 'Yukarı kaydırdım.' : 'Aşağı kaydırdım.';
+    } else if (kind === 'geri') {
+      const h = await call('Page.getNavigationHistory');
+      if (h.currentIndex <= 0 || h.entries[h.currentIndex - 1].url === 'about:blank') return { ok: false, say: 'Geri gidecek sayfa yok.' };
+      const loaded = waitLoad(8000);
+      await call('Page.navigateToHistoryEntry', { entryId: h.entries[h.currentIndex - 1].id });
+      await loaded;
+      await sleep(600);
+      const p = await pageInfo();
+      say = `Geri döndüm: ${p.title.slice(0, 80)}.`;
+    } else if (kind === 'oku') {
+      const p = await pageInfo();
+      wantShot = false;
+      say = `Sayfa: ${p.title.slice(0, 80)}. ${p.text.slice(0, 240)}`;
+    } else if (kind === 'ekran') {
+      const p = await pageInfo();
+      say = p.url === 'about:blank' ? 'Tarayıcıda açık sayfa yok.' : `Ekran görüntüsü: ${p.title.slice(0, 80)}.`;
+    } else {
+      throw new Error(`"${kind}" tarayıcıda bilinmiyor.`);
+    }
+    const p = await pageInfo();
+    const video = isVideo(p.url);
+    if (video) say += ' Ses sunucuda kalır, sana gelmez; izlemek için kartta "Telefonda aç"a dokun.';
+    return { ok: true, say, title: p.title.slice(0, 200), url: p.url.slice(0, 500), text: p.text, video, shot: wantShot ? await shot() : null };
+  }
+
+  /** Oz sinama: her adim GECTI/KALDI. Oturum acma yok, zararsiz sayfalar. */
+  async function selfTest({ netUrl = 'https://example.com/' } = {}) {
+    const lines = [];
+    const step = async (name, fn) => {
+      try { const extra = await fn(); lines.push(`GEÇTİ  ${name}${extra ? `: ${extra}` : ''}`); return true; } catch (e) { lines.push(`KALDI  ${name}: ${e.message}`); return false; }
+    };
+    close();
+    const found = await step('Tarayıcıyı bul', async () => { if (!o.exe) throw new Error('Edge/Chrome bulunamadı'); return `${o.exe.kind} ${o.exe.path}`; });
+    let shotBuf = null;
+    if (found && (await step('Ekransız aç', async () => { await launch(); return version; }))) {
+      await step('Yerel deneme sayfası + ekran görüntüsü', async () => {
+        await call('Page.navigate', { url: 'data:text/html;charset=utf-8,<title>Nerv sinama</title><h1>Nerv tarayici sinamasi</h1>' });
+        await sleep(600);
+        shotBuf = await shot();
+        return `${Math.round(shotBuf.length / 1024)} KB`;
+      });
+      await step(`İnternet sayfası (${new URL(netUrl).hostname})`, async () => { await go(netUrl); return (await pageInfo()).title || 'başlıksız'; });
+      await step('Yerel ağ engeli', async () => {
+        try { await go('http://10.0.0.1/'); } catch (e) { if (e.refused) return 'engellendi'; throw e; }
+        throw new Error('engellenmedi');
+      });
+    }
+    const pid = child?.pid;
+    const port = portMode ? lastPort : 0;
+    close();
+    await step('Kapat (öksüz süreç kalmasın)', async () => {
+      await closing;
+      await sleep(800);
+      if (port) {
+        const up = await fetch(`http://127.0.0.1:${port}/json/version`).then(() => true, () => false);
+        if (up) throw new Error(`tarayıcı hâlâ açık (kapı ${port})`);
+        return 'kapandı';
+      }
+      if (!pid) return 'açık değildi';
+      try { process.kill(pid, 0); } catch { return 'kapandı'; }
+      throw new Error(`süreç ${pid} hâlâ çalışıyor`);
+    });
+    const failed = lines.filter((l) => l.startsWith('KALDI')).length;
+    return { ok: !failed, say: failed ? `Tarayıcı sınaması: ${failed} adım kaldı. Ayrıntılar kartta.` : 'Tarayıcı sınaması geçti; sunucudaki ekransız tarayıcı çalışıyor.', title: 'Tarayıcı sınaması', url: '', text: lines.join('\n'), lines, version, shot: shotBuf };
+  }
+
+  return {
+    /** Komutu sirayla calistirir; hata da sonuc olarak doner. */
+    run(a) {
+      const p = chain.then(async () => {
+        clearTimeout(idleTimer);
+        try { return await op(a); } catch (e) { return { ok: false, refused: !!e.refused, say: e.message }; } finally {
+          if (child) idleTimer = setTimeout(() => { log({ olay: 'tarayici-bosta-kapandi' }); close(); }, idleMs);
+        }
+      });
+      chain = p.catch(() => {});
+      return p;
+    },
+    selfTest: (opts) => { const p = chain.then(() => selfTest(opts)); chain = p.catch(() => {}); return p; },
+    close() { close(); return closing; },
+    get open() { return !!child; },
+    get pid() { return child?.pid || null; },
+  };
+}
+
+/** Yardimcinin tarayicisi (ayarlarla). */
+export function helperBrowser(cfg = {}, extra = {}) {
+  return createBrowser({ exe: findBrowser({ cfg }), profileDir: path.join(HOME_DIR, 'tarayici'), shotDir: shotDirFor(), log, noSandbox: cfg.tarayiciSandboxsuz === true, ...extra });
+}
+
+/** Tarayici sonucunu Nerv'e gonderilecek bicime getirir (goruntu base64; sayfa metni kisaltilir). */
+export function browserPayload(req, op, r) {
+  return { req: String(req || '').slice(0, 20), op: String(op || '').slice(0, 10), ok: !!r.ok, refused: !!r.refused, say: String(r.say || '').slice(0, 400), title: String(r.title || '').slice(0, 200), url: String(r.url || '').slice(0, 500), text: String(r.text || '').slice(0, 1500), video: !!r.video, ...(r.shot ? { shot: r.shot.toString('base64') } : {}) };
+}
+
+/** Bu yardimci ekransiz mi calisiyor (oturum 0'daki zamanlanmis gorev)? Ayar bunu ezer. */
+export function browserMode(cfg = {}, env = process.env, platform = process.platform) {
+  if (cfg.tarayiciModu === 'ekransiz' || cfg.tarayiciModu === 'gorunur') return cfg.tarayiciModu;
+  if (platform === 'win32' && (env.NERV_PC_SERVIS === '1' || !env.SESSIONNAME)) return 'ekransiz';
+  return 'gorunur';
+}
+
 async function main(argv) {
   fs.mkdirSync(HOME_DIR, { recursive: true });
   const [cmd, a1, a2] = argv;
@@ -421,6 +1063,18 @@ async function main(argv) {
     await call(cfg, '/api/pc/poll'); // anahtar calisiyor mu
     fs.writeFileSync(CONFIG, JSON.stringify(cfg, null, 2));
     log({ olay: 'eslesti', server });
+    return;
+  }
+  if (cmd === 'tarayici-sina') {
+    // Elle sinama. Not: zamanlanmis gorev (oturum 0, nerv kullanicisi) baska sonuc verebilir; orada denemek icin Nerv'e "tarayıcıyı sına" de.
+    const cfg = readConfig() || {};
+    const b = helperBrowser(cfg);
+    const r = await b.selfTest();
+    console.log(`Tarayıcı sınaması (${browserMode(cfg)} kip, ${process.env.USERNAME || os.userInfo().username}):`);
+    for (const l of r.lines) console.log(`  ${l}`);
+    console.log(r.ok ? 'SONUÇ: GEÇTİ' : 'SONUÇ: KALDI');
+    await b.close();
+    process.exitCode = r.ok ? 0 : 1;
     return;
   }
   if (cmd === 'kopru') {
@@ -509,6 +1163,8 @@ async function main(argv) {
   }
   try { fs.unlinkSync(STOP); } catch { /* yoksa sorun yok */ }
   process.title = 'Nerv PC Yardimcisi';
+  // Ctrl+C / pencere kapatma: 'exit' olayi calissin (tarayici kapanir)
+  for (const sig of ['SIGINT', 'SIGBREAK', 'SIGHUP', 'SIGTERM']) process.once(sig, () => process.exit(130));
   const beyinDir = findBeyin(cfg);
   log({ olay: 'basladi', server: cfg.server, kuru: dry, beyin: beyinDir });
   if (beyinDir) cfg.beyinDir = beyinDir; // kopru de okuyabilsin (yalnizca bellekte)
@@ -521,8 +1177,13 @@ async function main(argv) {
   const win = process.platform === 'win32';
   const gb = win ? gitBashPath() : null;
   if (win) log(gb ? { olay: 'git-bash', yol: gb } : { olay: 'uyari', mesaj: 'Git for Windows (Git Bash) bulunamadı: Claude komutları PowerShell aracıyla çalıştıracak. Sorun olursa Git for Windows kur (KOPRU-KURULUM.md).' });
+  // Ekransiz tarayici (sunucu): yalnizca ilk komutta acilir, bosta kapanir
+  const browserExe = findBrowser({ cfg });
+  const browser = helperBrowser(cfg);
+  if (browserMode(cfg) === 'ekransiz') killByProfile(path.join(HOME_DIR, 'tarayici')).catch(() => {}); // cokmeden kalan tarayici
+  let browserChain = Promise.resolve();
   // Kopru bilgisi Nerv'e bildirilir (klasor ayarli mi); soru icerigi degil
-  await call(cfg, '/api/pc/hello', { bridge: { version: HELPER_VERSION, platform: process.platform, ...(win ? { gitBash: !!gb } : {}), dir: cfg.bridgeDir ? path.basename(cfg.bridgeDir) : null, ready: !!(cfg.bridgeDir && fs.existsSync(cfg.bridgeDir)), work: cfg.workMode === true, beyin: !!beyinDir, dev: !!(cfg.devDir && fs.existsSync(path.join(cfg.devDir, '.git'))), workDirs: (cfg.workDirs || []).map((d) => path.basename(d)) } }).catch(() => {});
+  await call(cfg, '/api/pc/hello', { bridge: { version: HELPER_VERSION, platform: process.platform, ...(win ? { gitBash: !!gb } : {}), dir: cfg.bridgeDir ? path.basename(cfg.bridgeDir) : null, ready: !!(cfg.bridgeDir && fs.existsSync(cfg.bridgeDir)), work: cfg.workMode === true, beyin: !!beyinDir, dev: !!(cfg.devDir && fs.existsSync(path.join(cfg.devDir, '.git'))), workDirs: (cfg.workDirs || []).map((d) => path.basename(d)), browser: { mode: browserMode(cfg), found: browserExe ? browserExe.kind : null } } }).catch(() => {});
   const dev = createDev({ cfg, log, bridge, send: (b) => call(cfg, '/api/pc/dev', b) });
   const DEV_OPS = { gelistir: 'develop', yayinla: 'publish', geri_al: 'rollback', gelistir_iptal: 'cancel' };
   let wait = POLL_MS;
@@ -579,6 +1240,18 @@ async function main(argv) {
           } catch (e) { ok = false; message = e.message; }
           log({ olay: 'gorev', id: c.id, dosya: String(c.action.file || '').slice(0, 120), ok, message });
           await call(cfg, '/api/pc/result', { id: c.id, do: 'gorev_yaz', file: c.action.file, ok: ok && !dry, message }).catch(() => {});
+          continue;
+        }
+        if (c.action?.do === 'tarayici') {
+          const a = c.action;
+          if (dry) { log({ olay: 'tarayici', op: a.op, kuru: true }); continue; }
+          // Beklenmez (sayfa yuklemesi suruyor olabilir), ama sirayla: "asagi in" onceki sayfanin uzerinde calissin
+          browserChain = browserChain.then(async () => {
+            const r = a.op === 'sina' ? await browser.selfTest() : await browser.run(a);
+            if (a.op === 'sina') r.text = `Kip: ${browserMode(cfg)}, kullanıcı: ${os.userInfo().username}, oturum: ${process.env.SESSIONNAME || 'yok (servis/oturum 0)'}\n${r.text}`;
+            log({ olay: 'tarayici', op: a.op, ok: r.ok, adres: r.url ? String(r.url).slice(0, 120) : undefined, mesaj: r.ok ? undefined : r.say });
+            await call(cfg, '/api/pc/browser', browserPayload(a.req || c.id, a.op, r), 30_000).catch((e) => log({ olay: 'tarayici-gonderilemedi', hata: e.message }));
+          }).catch(() => {});
           continue;
         }
         if (c.action?.do === 'claude_dur') {
