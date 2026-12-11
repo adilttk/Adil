@@ -325,7 +325,9 @@ export function pickModel(ids, preferences) {
   return null;
 }
 
-const STT_PREFS = [/whisper-large-v3-turbo/, /whisper-large-v3/, /whisper/];
+// Turkce icin tam model (turbo degil) daha az hata yapar; Groq'ta ucretsiz kotasi ayni.
+const STT_PREFS = [/^whisper-large-v3$/, /whisper-large-v3/, /whisper/];
+export const MAX_HEAR_BYTES = 24_000_000;
 const CHAT_PREFS = [/gpt-oss-120b/, /llama-3\.3-70b/, /kimi-k2/, /llama.*70b/, /qwen.*32b/, /gpt-oss-20b/, /llama.*instant/];
 
 class UpstreamError extends Error {
@@ -336,9 +338,9 @@ class UpstreamError extends Error {
   }
 }
 
-// Groq'un en hizli cok dilli modeli (Turkce dahil). Soguk baslangicta model listesi beklenmez;
+// Groq'un en dogru cok dilli modeli (turbo Turkcede daha cok kelime kaciriyordu). Soguk baslangicta model listesi beklenmez;
 // model kalkmissa (400/404) listeden yenisi secilir.
-export const STT_DEFAULT = 'whisper-large-v3-turbo';
+export const STT_DEFAULT = 'whisper-large-v3';
 export const STT_PROMPT = 'Nerv';
 // Guvenli mod (1.0 oncesi): model hesaptaki listeden secilir, uzun ipucu "Nerv" yazimini daha cok destekler
 export const STT_PROMPT_SAFE = 'Nerv, bugün neler var? Nerv ile konuşuyorum.';
@@ -1422,7 +1424,8 @@ export async function handle(req, store) {
     if (path === '/api/hear' && req.method === 'POST') {
       const wav = new Uint8Array(await req.arrayBuffer());
       if (wav.length < 2000) return json({ text: '', addressed: false });
-      if (wav.length > 4_000_000) return json({ error: 'Ses parçası çok uzun.' }, 413);
+      // 16 kHz 16 bit WAV: saniyede 32 KB. 24 MB ≈ 12,5 dakika (Groq'un dosya siniri 25 MB). Eskiden 4 MB (~2 dk) idi, uzun konusmalar atiliyordu.
+      if (wav.length > MAX_HEAR_BYTES) return json({ error: 'Konuşma 12 dakikadan uzun; lütfen bölerek anlat.' }, 413);
       const opts = {
         active: url.searchParams.get('active') === '1',
         screens: Math.min(9, Math.max(1, Number(url.searchParams.get('screens')) || 1)),

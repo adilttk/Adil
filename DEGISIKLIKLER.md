@@ -1,5 +1,10 @@
 # Değişiklikler
 
+## 1.4.2 — Uzun konuşma atılmıyor, Türkçe daha doğru anlaşılıyor
+- **Neden:** Sunucu 4 MB'tan (yaklaşık 2 dakika) uzun ses parçasını "Ses parçası çok uzun" diye tümden atıyordu. Adil uzun anlatınca söyledikleri kayboldu.
+- Sınır 24 MB'a (yaklaşık 12,5 dakika) çıktı; Groq'un dosya sınırı 25 MB. Daha uzunsa Nerv "12 dakikadan uzun, bölerek anlat" diyor.
+- **Yazıya çevirme modeli:** `whisper-large-v3-turbo` yerine tam `whisper-large-v3`. Turbo Türkçede daha çok kelime kaçırıyordu; Groq ücretsiz kotası aynı, hız farkı küçük.
+
 ## 1.4.1 — Ses listesi boş kalmıyor
 - Ayarlar › Nerv'in sesi'nde ElevenLabs (ya da başka bir kaynak) seçilince ses listesi boş kalıyorsa sayfa listeyi sunucudan bir kez daha istiyor; yine gelmezse nedenini yazıyor (eski sürüm açık kalmış ya da bağlantı yok). Önceden liste sessizce boş kalıyordu ve ayar kaydedilemiyordu.
 

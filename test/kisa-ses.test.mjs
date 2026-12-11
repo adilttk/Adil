@@ -17,7 +17,7 @@ function setup() {
     body: body ? JSON.stringify(body) : undefined,
   }), store);
   const j = async (p, o) => (await call(p, o)).json();
-  return { data, call, j };
+  return { data, call, j, store };
 }
 
 function fakeGroq(reply) {
@@ -155,3 +155,22 @@ test('tam kipte uzun cevap kesilmeden doner ve tercih kaydedilir', async () => {
     g.restore();
   }
 });
+
+test('uzun konusma atilmaz: 5 dakikalik ses kabul edilir, yalnizca 12,5 dakikadan uzunu reddedilir', async () => {
+  const s = setup();
+  const g = fakeGroq('Tamam.');
+  try {
+    const five = new Uint8Array(5 * 60 * 32000 + 44);
+    const r = await handleRaw(s, five);
+    assert.notEqual(r.status, 413, '5 dk ses reddedilmemeli');
+    const big = await handleRaw(s, new Uint8Array(24_000_001));
+    assert.equal(big.status, 413);
+    assert.match((await big.json()).error, /12 dakika/);
+  } finally {
+    g.restore();
+  }
+});
+
+async function handleRaw(s, bytes) {
+  return handle(new Request('http://x/api/hear', { method: 'POST', headers: { authorization: 'Bearer dogru-sifre-1', 'content-type': 'audio/wav' }, body: bytes }), s.store);
+}

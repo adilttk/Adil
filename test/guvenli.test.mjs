@@ -99,7 +99,7 @@ test('gercek kayitlar yaziya cevirmeye ulasir: 1.0 ayari (kirpilmis, turbo, "Ner
       const r2 = await s.hear(encodeWav(seg, RATE), '&safe=1');
       assert.equal(r2.addressed, true, `${name} guvenli`);
       const f2 = forms.at(-1);
-      assert.deepEqual([f2.model, f2.prompt], ['whisper-large-v3-turbo', STT_PROMPT_SAFE]);
+      assert.deepEqual([f2.model, f2.prompt], ['whisper-large-v3', STT_PROMPT_SAFE]);
       assert.equal(f2.bytes, 44 + seg.length * 2, 'guvenli modda ses kirpilmadan gider');
       assert.ok(f1.bytes < f2.bytes && f1.bytes >= 44 + readWav(name).length * 2, '1.0: yalnizca sondaki sessizlik gitti');
     }
